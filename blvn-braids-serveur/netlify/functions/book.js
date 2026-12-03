@@ -33,6 +33,12 @@ exports.handler = async ev => {
     const label = `${s.name} · ${v.l}` + (p.summary.filter(x => /^(Grosseur|Longueur)/.test(x)).map(x => x.split(' : ')[1]).join(', ') ? ' · ' + p.summary.filter(x => /^(Grosseur|Longueur)/.test(x)).map(x => x.split(' : ')[1]).join(', ') : '');
     const startsAt = L.parisDate(b.date, b.time);
     if (isNaN(startsAt) || startsAt.getTime() < Date.now()) return L.bad('Créneau invalide');
+    /* Garde-fou : le jour affiché sur le bouton choisi doit être exactement le jour réservé (heure de Paris). Sinon, on refuse plutôt que de réserver le mauvais jour. */
+    if (typeof b.shown === 'string' && /^[0-6]-\d{1,2}$/.test(b.shown)) {
+      const pp = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Paris', weekday: 'short', day: 'numeric' }).formatToParts(startsAt).map(x => [x.type, x.value]));
+      const real = ({ Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 })[pp.weekday] + '-' + (+pp.day);
+      if (real !== b.shown) { console.error('date mismatch', b.date, b.shown, real); return L.json(409, { code: 'date_mismatch', error: 'Un décalage de date a été détecté : rien n’a été réservé ni payé. Rechargez la page, puis choisissez à nouveau votre jour.' }); }
+    }
     const pol = await L.q("SELECT id, kind FROM policy_versions WHERE published_at IS NOT NULL ORDER BY version DESC");
     const rulesId = (pol.rows.find(r => r.kind === 'rules') || {}).id, cancelId = (pol.rows.find(r => r.kind === 'cancellation') || {}).id;
 
