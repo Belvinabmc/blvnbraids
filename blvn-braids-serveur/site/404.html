@@ -449,7 +449,7 @@ const isEmail=s=>/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test((s||'').trim());
 const isPhone=s=>/^\+?[\d\s.\-()]+$/.test(s||'')&&(s||'').replace(/\D/g,'').length>=10;
 const slotKey=(d,t)=>d+'|'+t;
 const dayLabel=d=>new Date(d+'T12:00').toLocaleDateString('fr-FR',{weekday:'short',day:'numeric',month:'short'});
-const freshB=()=>({service:null,vi:null,sel:{},size:null,length:null,lengthOther:'',own:true,hairType:null,bundles:'',name:'',email:'',phone:'',note:'',home:false,cp:'',date:null,slot:null,rules:false,cancel:false,pay:'cb'});
+const freshB=()=>({service:null,vi:null,sel:{},size:null,length:null,lengthOther:'',own:true,hairType:null,bundles:'',hairColor:'',name:'',email:'',phone:'',note:'',home:false,cp:'',date:null,slot:null,rules:false,cancel:false,pay:'cb'});
 
 const S = {
   view:'home', step:1, points:30, toast:'', done:null, openSv:new Set(), delArm:'', requests:[], zoom:'', phTarget:null, viewer:null, preview:false, gphTarget:null, saveErr:false, occupied:new Set(), condShown:new Set(), condNow:new Set(),
@@ -498,12 +498,15 @@ function pricing(){
   /* grosseur / longueur : ce qui est compris dans le prix du modèle n’ajoute aucune ligne ; sans référence définie, le montant reste à confirmer */
   if(v.askSize && b.size){ const rf=v.refSize||s.refSize||null; if(b.size!==rf) lines.push(['Grosseur · '+lab(SIZES,b.size), rf?(s.sizeSupp[b.size]??null):null]); }
   if(v.askLen && b.length){ const rf=v.refLen||s.refLength||null; if(b.length!==rf) lines.push(['Longueur · '+(b.length==='other'?'autre ('+(b.lengthOther||'à préciser')+')':lab(LENGTHS,b.length)), (b.length==='other'||!rf)?null:(s.lengthSupp[b.length]??null)]); }
-  if(s.hair && !b.own && b.hairType){
-    const t=s.hair.types.find(x=>x.id===b.hairType);
-    if(t){
-      if(s.hair.perBundle){ const n=+b.bundles||0; lines.push([`Mèches ${t.l.toLowerCase()} (${n} bundle${n>1?'s':''})`, t.p==null?null:t.p*n]); }
-      else lines.push([`Mèches ${t.l.toLowerCase()}`, t.p]);
-      extra+=t.d||0;
+  { const h=hairOf(s,v);
+    if(h && !b.own && b.hairType){
+      const t=h.types.find(x=>x.id===b.hairType);
+      if(t){ const u=hairUnit(h,t);
+        const nm=t.l.toLowerCase()+(t.tx?' · '+t.tx:'');
+        if(u){ const n=+b.bundles||0; lines.push([`Mèches ${nm} (${n} ${u}${n>1?'s':''})`, t.p==null?null:t.p*n]); }
+        else lines.push([`Mèches ${nm}`, t.p]);
+        extra+=t.d||0;
+      }
     }
   }
   visGroups(s,v).forEach(g=>{
@@ -532,7 +535,9 @@ function choiceSummary(){
   return out;
 }
 const slOk=()=>{const v=vnt(),b=S.b; if(!v) return true; if(v.askSize&&!b.size) return false; if(v.askLen&&(!b.length||(b.length==='other'&&!b.lengthOther.trim()))) return false; return true};
-const hairOk=()=>{const s=svc(),b=S.b; return !s||!s.hair||b.own||(!!b.hairType&&(!s.hair.perBundle||+b.bundles>=1))};
+const hairOf=(s,v)=>!s?null:((v&&v.hair&&v.hair.types&&v.hair.types.length)?v.hair:(s.hair||null));
+const hairUnit=(h,t)=>(t&&t.unit)||(h&&h.perBundle?'bundle':'');
+const hairOk=()=>{const s=svc(),b=S.b,h=hairOf(s,vnt()); if(!h||b.own) return true; const t=h.types.find(x=>x.id===b.hairType); return !!t&&(!hairUnit(h,t)||+b.bundles>=1)&&String(b.hairColor||'').trim().length>=1};
 const groupsOk=()=>{const s=svc(),v=vnt(),b=S.b; if(!s||!v) return true;
   return visGroups(s,v).every(g=>{
     if(hasItems(g.kind)&&!itemsOf(g,v).length) return true;
@@ -696,15 +701,27 @@ function slBlock(){
   ${b.length==='other'?`<label for="lo" class="muted" style="display:block;margin-top:12px">Précisez la longueur</label><input id="lo" type="text" value="${esc(b.lengthOther)}" data-act="lenother" placeholder="Ex. : juste au-dessus de la taille">`:''}</div>`;
   return out;
 }
+/* Récapitulatif des choix (ce qui ne se voit pas dans les prix : mèches, couleur…) */
+function choiceCard(){ const s=svc(), v=vnt(), b=S.b; if(!s||!v) return ''; const r=[], h=hairOf(s,v);
+  if(v.askSize&&b.size) r.push(['Grosseur',lab(SIZES,b.size)]);
+  if(v.askLen&&b.length) r.push(['Longueur',b.length==='other'?(b.lengthOther||'À préciser'):lab(LENGTHS,b.length)]);
+  if(h){ if(b.own) r.push(['Mèches','Vous les apportez']); else { const t=h.types.find(x=>x.id===b.hairType); if(t){ const u=hairUnit(h,t), n=+b.bundles||0; r.push(['Mèches fournies',t.l+(t.tx?' · '+t.tx:'')+(u?` (${n} ${u}${n>1?'s':''})`:'')]); if((b.hairColor||'').trim()) r.push(['Couleur des mèches',b.hairColor.trim()]); } } }
+  r.push(['Consignes','Lues et acceptées : cheveux propres']);
+  return `<div class="card"><h4>Vos choix</h4>${r.map(([k,x])=>`<div class="sum"><span>${k}</span><span style="text-align:right">${esc(x)}</span></div>`).join('')}<p class="hint">Ce récapitulatif vous est aussi envoyé par e-mail dès que l’acompte est payé.</p></div>`; }
 function hairBlock(){
-  const s=svc(), b=S.b; if(!s||!s.hair) return '';
-  const h=s.hair;
+  const s=svc(), b=S.b, h=hairOf(s,vnt()); if(!h) return '';
+  const cur=h.types.find(x=>x.id===b.hairType), u=hairUnit(h,cur), todo=h.types.some(t=>t.p==null), sugOwn=h.types.filter(t=>t.unit&&t.sug).sort((a,z)=>z.sug-a.sug)[0];
   return `<div class="card"><h4>Mèches</h4>
     <label class="opt"><input type="radio" name="own" ${b.own?'checked':''} data-act="own1"><span>J’apporte mes mèches</span></label>
     <label class="opt"><input type="radio" name="own" ${!b.own?'checked':''} data-act="own0"><span>Je souhaite que la coiffeuse fournisse les mèches</span></label>
-    ${!b.own?`<p class="muted" style="margin:10px 0 6px">Type de mèches${h.perBundle?' (prix par bundle)':''}</p>
-      <div class="chips" role="group" aria-label="Type de mèches">${h.types.map(t=>`<button class="chip" aria-pressed="${b.hairType===t.id}" data-act="htype" data-id="${t.id}">${esc(t.l)}<br><small>${t.p==null?'à définir':(h.perBundle?eur(t.p)+' / bundle':'+ '+eur(t.p))}</small></button>`).join('')}</div>
-      ${h.perBundle?`<label class="fl" for="bundles">Nombre de bundles</label><input id="bundles" type="number" min="1" max="20" inputmode="numeric" value="${esc(b.bundles)}" data-act="bundles" style="max-width:140px">`:''}`:''}</div>`;
+    ${b.own?`<p class="hint" style="margin-top:10px">${sugOwn?`<b>Conseillé pour ce modèle : ${sugOwn.sug} ${esc(sugOwn.unit)}${sugOwn.sug>1?'s':''}.</b> `:''}<b>Prévoyez 1 paquet en plus par sécurité</b> : s’il en manque le jour du rendez-vous, la coiffeuse n’a pas de paquets en réserve dans votre couleur ou votre texture.</p>`:''}
+    ${!b.own?`<p class="muted" style="margin:10px 0 6px">Mèches proposées pour ce modèle${h.types.some(t=>t.tx)?' (matière et texture)':''}</p>
+      <div class="chips" role="group" aria-label="Type de mèches">${h.types.map(t=>{const tu=hairUnit(h,t);return `<button class="chip" aria-pressed="${b.hairType===t.id}" data-act="htype" data-id="${t.id}" style="border-radius:18px">${esc(t.l)}${t.tx?`<br><b style="font-size:13px">${esc(t.tx)}</b>`:''}<br><small>${t.p==null?'prix à confirmer':(tu?eur(t.p)+' / '+esc(tu):'+ '+eur(t.p))}</small></button>`}).join('')}</div>
+      ${u?`<label class="fl" for="bundles">Nombre de ${esc(u)}s</label><input id="bundles" type="number" min="1" max="20" inputmode="numeric" value="${esc(b.bundles)}" data-act="bundles" style="max-width:140px">
+        <p class="hint">${cur.sug?`<b>Conseillé pour ce modèle : ${cur.sug} ${esc(u)}${cur.sug>1?'s':''}.</b> `:''}<b>Mieux vaut prendre 1 ${esc(u)} en plus par sécurité</b> : s’il en manque le jour du rendez-vous, la coiffeuse n’a pas de ${esc(u)}s en réserve dans votre couleur.</p>`:''}
+      ${cur?`<label class="fl" for="hcol">Couleur ou numéro des mèches</label><input id="hcol" type="text" maxlength="120" value="${esc(b.hairColor||'')}" data-act="hcolor" placeholder="Ex. : 1B, ou mélange 1B et 27">
+        <p class="hint">Indiquez la couleur exacte ou le numéro inscrit sur le paquet. Exemples : <b>1</b> noir intense, <b>1B</b> noir naturel, <b>2</b> ou <b>4</b> châtain, <b>27</b> blond miel, <b>30</b> cuivré, <b>350</b> roux, <b>613</b> blond clair, <b>bug</b> bordeaux. Pour un mélange ou un dégradé, écrivez les deux (ex. : 1B/27).</p>`:''}
+      ${todo?'<p class="hint">« Prix à confirmer » : la coiffeuse vous envoie le tarif avant tout paiement.</p>':''}`:''}</div>`;
 }
 function groupBlock(g){
   const b=S.b, v=vnt();
@@ -774,14 +791,16 @@ function bookInner(){
       <p class="hint" style="margin-top:10px">Vérifiez bien votre e-mail et votre numéro : c’est là que vous recevrez votre confirmation et que la coiffeuse vous contactera.</p></div>${SITE_MODE?promoBox():''}`;
   }
   if(S.step===6){
-    body=`<h2>Avant de confirmer</h2><div class="card">
-      <label class="opt"><input type="checkbox" ${b.rules?'checked':''} data-act="rules"><span>Merci de vous présenter avec les cheveux <b>impérativement propres</b>. Le démêlage préalable n’est pas obligatoire.</span></label>
+    body=`<h2>Avant de confirmer</h2><div class="card"><h4>Consignes pour le jour du rendez-vous</h4>
+      <ul class="dlist" style="margin:0 0 6px"><li>Venez avec les cheveux <b>impérativement propres</b> (lavés).</li><li>Le démêlage préalable n’est pas obligatoire.</li></ul>
+      <label class="opt"><input type="checkbox" ${b.rules?'checked':''} data-act="rules"><span><b>J’ai lu les consignes</b> et je viendrai avec les cheveux propres.</span></label></div><div class="card"><h4>Annulation</h4>
       <label class="opt"><input type="checkbox" ${b.cancel?'checked':''} data-act="cancel"><span>J’ai lu et j’accepte la politique d’annulation : l’acompte n’est pas remboursé en cas d’annulation moins de 24 h avant le rendez-vous.</span></label></div>`;
   }
   if(S.step===7){
     const p=pricing(), pend=p.pending;
     body=`<h2>${pend?'Votre demande':'Récapitulatif et acompte'}</h2>${pend?`<div class="card okc"><h4>Tarif à confirmer</h4><p class="muted" style="margin:0">Certains montants ne sont pas encore connus. La coiffeuse vous confirme le tarif et la durée par e-mail avant tout paiement. Aucun acompte n’est demandé maintenant, et le créneau n’est pas encore réservé.</p></div>`:''}
-      <div class="card"><h4>Votre rendez-vous</h4><div class="sum"><span>Date</span><b>${esc(dateLabel())}</b></div><div class="sum"><span>Durée</span><span>${p.dur?dur(p.dur):'À confirmer'}</span></div><div class="sum"><span>Lieu</span><span>${b.home?'À domicile':'Chez la coiffeuse'}</span></div></div>
+      <div class="card"><h4>Votre rendez-vous</h4><div class="sum"><span>Prestation</span><b style="text-align:right">${esc(vname(svc(),vnt()))}</b></div><div class="sum"><span>Date</span><b>${esc(dateLabel())}</b></div><div class="sum"><span>Durée</span><span>${p.dur?dur(p.dur):'À confirmer'}</span></div><div class="sum"><span>Lieu</span><span>${b.home?'À domicile':'Chez la coiffeuse'}</span></div></div>
+      ${choiceCard()}
       ${priceCard(pend?'Estimation':'Détail de ce que vous payez')}
       ${pend?'':SITE_MODE?`<div class="card"><h4>Paiement sécurisé</h4><p class="muted" style="margin:0">Vous serez redirigée vers la page de paiement sécurisée Stripe : carte bancaire, Apple Pay ou Google Pay selon votre appareil. Le reste se règle le jour du rendez-vous.</p></div>`:`<div class="card"><h4>Moyen de paiement</h4>${PAYMENTS.map(([id,l])=>`<label class="opt"><input type="radio" name="pay" ${b.pay===id?'checked':''} data-act="pay" data-id="${id}"><span>${l}</span></label>`).join('')}
       <p class="muted" style="margin:10px 0 0">Prototype : aucun paiement réel.</p></div>`}`;
@@ -810,10 +829,15 @@ function confirmation(){
   <h2 style="text-align:center">Rendez-vous confirmé</h2><div class="card">
     <div class="sum"><span>Prestation</span><b style="text-align:right">${esc(d.svc)}</b></div>
     <div class="sum"><span>Date</span><b style="text-align:right">${esc(d.when)}</b></div>
+    ${d.total!=null?`<div class="sum"><span>Total de la prestation</span><span>${eur(d.total)}</span></div>`:''}
     <div class="sum"><span>Acompte payé</span><b>${eur(d.deposit)}</b></div>
     <div class="sum"><span>Reste à régler le jour J</span><b>${eur(d.balance)}</b></div></div>
-  <p class="muted">Une confirmation vient d’être envoyée à ${esc(d.email)}. Vous recevrez un rappel la veille et 2 h avant. Cheveux impérativement propres, démêlage non obligatoire.</p>
-  <div class="card" style="text-align:center;margin-top:14px"><h4 style="margin:0 0 6px">Une dernière petite étape</h4><p style="margin:0 0 12px">Laissez-nous un message sur Instagram avec votre <b>prénom</b>, la <b>date</b> de votre rendez-vous et une <b>photo du modèle souhaité</b>. La coiffeuse vous recontacte pour confirmer et vous envoyer l’adresse et les infos pratiques. Petit rappel aussi la veille.</p><a class="btn" style="text-decoration:none" href="https://ig.me/m/${esc(CFG.contact.insta)}" target="_blank" rel="noopener">Écrire sur Instagram</a><p class="muted" style="margin:8px 0 0;font-size:13px">Conseillé, pas obligatoire : votre rendez-vous est déjà confirmé.</p></div>
+  ${(d.summary||[]).length?`<div class="card"><h4>Vos choix</h4><ul class="dlist" style="margin:0">${d.summary.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></div>`:''}
+  ${(d.lines||[]).length>1?`<div class="card"><h4>Détail du tarif</h4>${d.lines.map(l=>`<div class="sum"><span>${esc(l[0])}</span><span>${eur(c2e(l[1]))}</span></div>`).join('')}</div>`:''}
+  <div class="card"><h4>Consignes acceptées</h4><ul class="dlist" style="margin:0"><li>Venez avec les cheveux <b>impérativement propres</b> (lavés).</li><li>Le démêlage préalable n’est pas obligatoire.</li></ul></div>
+  <p class="muted">Ce récapitulatif vient d’être envoyé à ${esc(d.email)}. Vous recevrez un rappel la veille et 2 h avant.</p>
+  <div class="card" style="text-align:center;margin-top:14px"><h4 style="margin:0 0 6px">Vous avez une photo du modèle ?</h4><p style="margin:0 0 12px">Envoyez-nous sur Instagram la <b>photo du modèle que vous voulez reproduire</b>, avec votre <b>prénom</b> : la coiffeuse saura exactement ce que vous souhaitez.</p><a class="btn" style="text-decoration:none" href="https://ig.me/m/${esc(CFG.contact.insta)}" target="_blank" rel="noopener">Écrire sur Instagram</a><p class="muted" style="margin:8px 0 0;font-size:13px">Votre rendez-vous est déjà confirmé.</p></div>
+  <div class="card"><h4>L’adresse</h4><p style="margin:0">L’adresse du rendez-vous vous est envoyée par message <b>la veille</b>.</p></div>
   ${fbCard('booking')}
   <button class="btn ghost" data-act="reset" style="margin-top:14px">Retour à l’accueil</button>`;
   if(d.kind==='request') return `<div class="okmark" role="img" aria-label="Demande envoyée"><svg viewBox="0 0 52 52" aria-hidden="true"><circle cx="26" cy="26" r="24" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M15 27l8 8 14-16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
@@ -842,7 +866,7 @@ function gallery(){
   const it=galleryItems();
   return `<h2>Réalisations</h2><p class="muted">Faites glisser pour faire tourner la galerie. Touchez une réalisation pour l’ouvrir.</p>
   <div class="ring" id="ring" role="group" aria-label="Galerie de réalisations"><div class="ring-in">${it.map(g=>`<button class="ring-it" ${g.gid&&g.n?`data-act="gview" data-gid="${g.gid}"`:g.photo?`data-act="zoom" data-src="${g.photo}"`:'tabindex="-1"'} aria-label="${esc(g.l)}"><span class="arch">${g.photo?`<img src="${g.photo}" alt="">`:`<span>${g.video?'▶':'BB'}</span>`}</span><small>${esc(g.l)}${g.n>1?` · ${g.n}`:''}</small></button>`).join('')}</div></div>
-  <h2>Avis</h2>${S.reviews.filter(r=>!r.hide).length?'':'<p class="muted">Aucun avis pour le moment. Soyez la première à en laisser un.</p>'}${S.reviews.filter(r=>!r.hide).map(r=>`<div class="card"><div class="row"><b>${esc(r.who)}</b><span class="stars" aria-label="${r.n} sur 5">${'★'.repeat(r.n)}${'☆'.repeat(5-r.n)}</span></div><p style="margin:6px 0 0">${esc(r.t)}</p>${r.reply?`<p class="muted" style="margin:8px 0 0">Réponse de Blvn Braids : ${esc(r.reply)}</p>`:''}</div>`).join('')}
+  <h2>Avis</h2>${S.reviews.filter(r=>!r.hide).length?'':'<p class="muted">Aucun avis pour le moment. Soyez la première à en laisser un.</p>'}${S.reviews.filter(r=>!r.hide).map(r=>`<div class="card"><div class="row"><b>${esc(r.who)}</b><span class="stars" aria-label="${r.n} sur 5">${'★'.repeat(r.n)}${'☆'.repeat(5-r.n)}</span></div><p style="margin:6px 0 0">${esc(r.t)}</p>${r.reply?`<p class="muted" style="margin:8px 0 0">Réponse de Blvn Braids : ${esc(r.reply)}</p>`:''}${SITE_MODE?rvExtra(r):''}</div>`).join('')}
   <div class="card"><h4>Laisser un avis</h4><p class="muted">${SITE_MODE?'Votre avis apparaît ici après validation par la coiffeuse.':'Disponible après une prestation terminée.'}</p>
     ${SITE_MODE?'<label for="rname" class="muted">Votre prénom</label><input id="rname" type="text" maxlength="60" autocomplete="given-name" style="margin-bottom:10px">':''}<label for="rt" class="muted">Votre commentaire</label><textarea id="rt" rows="3"></textarea>
     <div class="row" style="margin-top:10px"><select id="rn" aria-label="Note" class="sel">${[5,4,3,2,1].map(n=>`<option value="${n}">${n} ★</option>`).join('')}</select>
@@ -1361,7 +1385,7 @@ const ACT={
   len(el){S.b.length=el.dataset.id;return 'keep'},
   own1(){S.b.own=true;S.b.hairType=null;S.b.bundles='';return 'keep'},
   own0(){S.b.own=false;return 'keep'},
-  htype(el){S.b.hairType=el.dataset.id;return 'keep'},
+  htype(el){S.b.hairType=el.dataset.id;{const h=hairOf(svc(),vnt()),t=h&&h.types.find(x=>x.id===el.dataset.id);if(t&&hairUnit(h,t))S.b.bundles=String(t.sug||(+S.b.bundles>=1?S.b.bundles:1));}return 'keep'},
   gpick(el){const g=el.dataset.g;if(el.dataset.id)S.b.sel[g]=el.dataset.id;else delete S.b.sel[g];return 'keep'},
   gmulti(el){const m=S.b.sel[el.dataset.g]||(S.b.sel[el.dataset.g]={});m[el.dataset.id]=el.checked?1:0;return 'keep'},
   home(el){S.b.home=el.checked;return 'keep'},
@@ -1603,7 +1627,7 @@ function videoPoster(src){
     v.onseeked=()=>{ try{ const c=document.createElement('canvas'); const k=Math.min(1,640/(v.videoWidth||640)); c.width=Math.round((v.videoWidth||640)*k); c.height=Math.round((v.videoHeight||360)*k); c.getContext('2d').drawImage(v,0,0,c.width,c.height); fin(c.toDataURL('image/jpeg',.8)); }catch(e){ fin(null); } };
     v.onerror=()=>fin(null); setTimeout(()=>fin(null),4000); v.src=src; }catch(e){ res(null); } });
 }
-const INPUT_ACTS=new Set(['cp','lenother','bundles','gqty']);
+const INPUT_ACTS=new Set(['cp','lenother','bundles','gqty','hcolor']);
 
 /* ---------- Site en ligne : liaison avec le serveur ---------- */
 const API = p => '/api/' + p;
@@ -1619,7 +1643,7 @@ function applyCatalog(c) {
     sizeSupp: Object.fromEntries(Object.entries(s.sizeSupp || {}).map(([k, v]) => [k, c2e(v)])),
     lengthSupp: Object.fromEntries(Object.entries(s.lengthSupp || {}).map(([k, v]) => [k, c2e(v)])),
     hair: s.hair ? { perBundle: s.hair.perBundle, types: s.hair.types.map(t => ({ ...t, p: c2e(t.p) })) } : null,
-    variants: s.variants.map(v => ({ ...v, p: c2e(v.p) })),
+    variants: s.variants.map(v => ({ ...v, p: c2e(v.p), hair: v.hair && v.hair.types && v.hair.types.length ? { types: v.hair.types.map(t => ({ ...t, p: c2e(t.p) })) } : null })),
     groups: s.groups.map(g => ({ ...g, price: c2e(g.price), items: g.items.map(x => ({ ...x, p: c2e(x.p) })) })),
   })));
   (c.categories || []).forEach(cc => { const k = CATEGORIES.find(x => x.id === cc.id); if (k) { k.active = cc.active; k.label = cc.label; } else CATEGORIES.push({ id: cc.id, label: cc.label, active: cc.active, home: true }); });
@@ -1638,7 +1662,7 @@ async function loadCatalog() {
 async function loadSite(){
   try{ const r=await fetch(API('site-content')); if(!r.ok) throw 0; const j=await r.json();
     S.gallery=(j.gallery||[]).map(g=>({id:g.id,title:g.title,cat:g.category||'Autre',desc:g.description||'',media:[{id:g.id,type:'photo',src:API('media')+'?id='+g.id}],cover:0}));
-    S.reviews=(j.reviews||[]).map(x=>({id:x.id,who:x.author,n:x.rating,t:x.comment,hide:false,reply:x.admin_reply||''})); }catch(e){}
+    S.reviews=(j.reviews||[]).map(x=>({id:x.id,who:x.author,n:x.rating,t:x.comment,hide:false,reply:x.admin_reply||'',likes:x.likes||0,owner:!!x.owner_liked,replies:x.replies||[]})); }catch(e){}
   render();
 }
 const flash=m=>{const t=document.createElement('div');t.className='toast';t.setAttribute('role','status');t.textContent=m;document.body.appendChild(t);setTimeout(()=>t.remove(),2800)};
@@ -1673,7 +1697,7 @@ async function liveSubmit() {
   b.key = b.key || (Date.now().toString(36) + Math.random().toString(36).slice(2, 10));
   const payload = { serviceId: s.id, variantId: v.id, date: b.date, shown: b.shown || '', time: b.slot, key: b.key, rulesAccepted: !!b.rules, cancellationAccepted: !!b.cancel,
     contact: { name: b.name.trim(), email: b.email.trim(), phone: b.phone.trim(), note: b.note.trim() },
-    answers: { size: b.size, length: b.length, lengthOther: b.lengthOther, own: !!b.own, hairType: b.hairType, bundles: b.bundles, sel: b.sel, home: !!b.home, postcode: b.cp, address: b.addr || b.cp, promo: b.promoOk ? b.promoOk.code : '' }, promo: b.promoOk ? b.promoOk.code : '' };
+    answers: { size: b.size, length: b.length, lengthOther: b.lengthOther, own: !!b.own, hairType: b.hairType, bundles: b.bundles, hairColor: (b.hairColor || '').trim(), sel: b.sel, home: !!b.home, postcode: b.cp, address: b.addr || b.cp, promo: b.promoOk ? b.promoOk.code : '' }, promo: b.promoOk ? b.promoOk.code : '' };
   try {
     const r = await fetch(API('book'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
     const j = await r.json();
@@ -1693,7 +1717,7 @@ async function liveReturn() {
   S.view = 'book'; S.done = { kind: 'checking' }; render();
   try {
     const r = await fetch(API('booking-status') + '?session=' + encodeURIComponent(sid)); const j = await r.json();
-    if (r.ok && j.status === 'confirmed') { S.done = { kind: 'booking', svc: j.label, when: j.when, deposit: c2e(j.deposit), balance: c2e(j.balance), email: j.email, pts: Math.round(j.total / 100) }; }
+    if (r.ok && j.status === 'confirmed') { S.done = { kind: 'booking', svc: j.label, when: j.when, deposit: c2e(j.deposit), balance: c2e(j.balance), total: c2e(j.total), email: j.email, pts: Math.round(j.total / 100), summary: j.summary || [], lines: j.lines || [] }; }
     else if (r.ok && j.status === 'cancelled') S.done = { kind: 'taken', email: j.email, refunded: !!j.refunded, deposit: c2e(j.deposit) };
     else S.done = { kind: 'pending', email: j.email };
   } catch (e) { S.done = { kind: 'pending' }; }
@@ -1772,20 +1796,34 @@ function noticeText(h) {
   const quand = same ? `jusqu’à <b>${hh} le jour même</b>` : days === 1 ? `jusqu’à <b>${hh} la veille</b>` : `jusqu’à <b>${hh}, ${days} jours avant</b>`;
   return `Actuellement, <b>${h} h à l’avance</b> au minimum. Exemple : pour un rendez-vous à 15 h, une cliente peut réserver ${quand}. Passé ce délai, le créneau n’est plus proposé en ligne.`;
 }
+const hmL = t => t.replace(':', ' h ').replace(' h 00', ' h').replace(/^0/, '');
+function calOff(sel, cal) {
+  const off = sel.off || [], whole = off.some(o => o.all), mode = cal.mode || 'all';
+  const list = off.length ? `<div style="margin-top:14px"><b style="font-size:14px">Vos blocages ce jour-là</b>${off.map(o => `<div style="padding:10px 0;border-top:1px solid #e5e5e5"><span style="display:block">${o.all ? 'Toute la journée' : `De ${hmL(o.from)} à ${hmL(o.to)}`}<br><small class="muted">${o.reason ? 'Motif : ' + esc(o.reason) : 'Sans motif'}</small></span><span style="display:flex;gap:6px;margin-top:8px"><button class="btn small ghost" style="font-size:12px" data-act="la_calreason" data-id="${o.id}">${o.reason ? 'Modifier le motif' : 'Écrire le motif'}</button><button class="btn small ghost" style="font-size:12px" data-act="la_calunblock" data-id="${o.id}">Retirer</button></span></div>${cal.editR === o.id ? `<div class="row" style="gap:8px;align-items:flex-end;padding:0 0 10px"><div style="flex:1;min-width:0"><label class="fl" for="la-or" style="margin-top:0">Motif (vous seule le voyez)</label><input id="la-or" type="text" maxlength="120" value="${esc(o.reason || '')}" placeholder="Ex. : rendez-vous médecin, cours, repos…"></div><button class="btn small" data-act="la_calreason_ok" data-id="${o.id}">Enregistrer</button></div>` : ''}`).join('')}</div>` : '';
+  const addBtn = sel.status === 'past' ? '' : `<button class="btn ghost" style="margin-top:14px" data-act="la_manopen" data-d="${sel.date}">+ Noter un rendez-vous</button><p class="hint">Pour un proche ou un rendez-vous pris en direct, sans acompte.</p>`;
+  if (!['free', 'full', 'late', 'blocked'].includes(sel.status) || whole) return addBtn + list;
+  const M = [['all', 'Toute la journée', 'Aucune réservation possible ce jour-là.'], ['am', 'Le matin', 'Aucune réservation avant 13 h. L’après-midi reste ouvert.'], ['pm', 'L’après-midi', 'Aucune réservation à partir de 13 h. Le matin reste ouvert.'], ['custom', 'D’une heure à une autre', '']];
+  return `${addBtn}${list}<div style="margin-top:16px"><b style="font-size:14px">Bloquer ce jour</b>
+      <div class="seg" role="group" aria-label="Durée du blocage" style="flex-wrap:wrap;border-radius:24px;margin-top:8px">${M.map(([k, l]) => `<button aria-selected="${mode === k}" aria-current="${mode === k}" aria-pressed="${mode === k}" data-act="la_calmode" data-k="${k}" style="flex:1 1 45%">${l}</button>`).join('')}</div>
+      ${mode === 'custom' ? `<div class="row" style="gap:10px;margin-top:10px;align-items:flex-end"><div style="flex:1"><label class="fl" for="la-of">De</label><input id="la-of" type="time" step="900" value="${cal.of || '09:00'}"></div><div style="flex:1"><label class="fl" for="la-ot">À</label><input id="la-ot" type="time" step="900" value="${cal.ot || '13:00'}"></div></div>` : `<p class="muted" style="margin:10px 0 0;font-size:14px">${M.find(x => x[0] === mode)[2]}</p>`}
+      <label class="fl" for="la-om">Motif <span class="muted">(facultatif, vous seule le voyez)</span></label><input id="la-om" type="text" maxlength="120" value="${esc(cal.om || '')}" placeholder="Ex. : rendez-vous médecin, cours, repos, déplacement…">
+      <button class="btn" style="margin-top:12px" data-act="la_calblock" data-d="${sel.date}">Bloquer</button>
+      <p class="hint">${mode === 'all' ? '' : 'Aucun rendez-vous ne pourra commencer ni se terminer pendant la plage bloquée. '}${sel.booked ? 'Les rendez-vous déjà confirmés ne sont pas annulés : seules les nouvelles réservations sont empêchées.' : ''}</p></div>`;
+}
 function calTab() {
   const cal = LIVE.cal; if (!cal) { setTimeout(() => loadCal(ymNow()), 0); return '<p class="muted" role="status">Chargement du calendrier…</p>'; }
   const ST = { free: 'Disponible', full: 'Complet', late: 'Délai dépassé', blocked: 'Bloqué par vous', closed: 'Fermé', past: 'Passé' }, nh = cal.notice == null ? 24 : cal.notice;
   const sty = { free: 'background:var(--ink);color:var(--paper);border-color:var(--ink)', full: 'background:var(--coral);border-color:var(--ink)', late: 'background:#fdf1e1;border-color:var(--ink)', blocked: 'background:repeating-linear-gradient(45deg,var(--paper),var(--paper) 5px,rgba(26,26,26,.18) 5px,rgba(26,26,26,.18) 7px);border-style:dashed', closed: 'opacity:.45;border-style:dotted', past: 'opacity:.25;border-color:transparent' };
   const days = cal.days || [], lead = days.length ? days[0].weekday - 1 : 0, sel = days.find(d => d.date === cal.sel);
-  const grid = days.length ? `<div style="display:grid;grid-template-columns:repeat(7,1fr);gap:6px;margin-top:10px">${['L', 'M', 'M', 'J', 'V', 'S', 'D'].map(l => `<span class="muted" style="text-align:center;font-size:12px">${l}</span>`).join('')}${'<span></span>'.repeat(lead)}${days.map(d => `<button data-act="la_calday" data-d="${d.date}" aria-pressed="${cal.sel === d.date}" aria-label="${+d.date.slice(8)} : ${ST[d.status]}" style="aspect-ratio:1;border:1.5px solid var(--ink);border-radius:12px;font:inherit;font-size:15px;color:var(--ink);background:var(--paper);cursor:pointer;padding:0;position:relative;${sty[d.status]};${cal.sel === d.date ? 'outline:3px solid var(--ink);outline-offset:2px' : ''}">${+d.date.slice(8)}${d.booked + (d.held || 0) ? `<span style="position:absolute;right:3px;bottom:1px;font-size:10px;font-weight:600">${d.booked + (d.held || 0)}</span>` : ''}</button>`).join('')}</div>` : '';
-  const legend = `<div class="chips" style="margin-top:12px;font-size:12px">${Object.entries(ST).filter(([k]) => k !== 'past').map(([k, l]) => `<span style="display:inline-flex;align-items:center;gap:6px"><i style="width:16px;height:16px;border-radius:5px;border:1.5px solid var(--ink);display:inline-block;${sty[k]}"></i>${l}</span>`).join('')}</div><p class="hint">Le petit chiffre indique le nombre de rendez-vous du jour (confirmés ou paiement en cours). « Délai dépassé » : il reste de la place, mais les clientes ne peuvent plus réserver en ligne car le délai minimum de ${nh} h est passé (réglable dans Horaires).</p>`;
+  const grid = days.length ? `<div style="display:grid;grid-template-columns:repeat(7,1fr);gap:6px;margin-top:10px">${['L', 'M', 'M', 'J', 'V', 'S', 'D'].map(l => `<span class="muted" style="text-align:center;font-size:12px">${l}</span>`).join('')}${'<span></span>'.repeat(lead)}${days.map(d => `<button data-act="la_calday" data-d="${d.date}" aria-pressed="${cal.sel === d.date}" aria-label="${+d.date.slice(8)} : ${ST[d.status]}" style="aspect-ratio:1;border:1.5px solid var(--ink);border-radius:12px;font:inherit;font-size:15px;color:var(--ink);background:var(--paper);cursor:pointer;padding:0;position:relative;${sty[d.status]};${cal.sel === d.date ? 'outline:3px solid var(--ink);outline-offset:2px' : ''}">${+d.date.slice(8)}${d.booked + (d.held || 0) ? `<span style="position:absolute;right:3px;bottom:1px;font-size:10px;font-weight:600">${d.booked + (d.held || 0)}</span>` : ''}${d.partial ? '<span aria-hidden="true" style="position:absolute;left:4px;top:1px;font-size:10px">◐</span>' : ''}</button>`).join('')}</div>` : '';
+  const legend = `<div class="chips" style="margin-top:12px;font-size:12px">${Object.entries(ST).filter(([k]) => k !== 'past').map(([k, l]) => `<span style="display:inline-flex;align-items:center;gap:6px"><i style="width:16px;height:16px;border-radius:5px;border:1.5px solid var(--ink);display:inline-block;${sty[k]}"></i>${l}</span>`).join('')}</div><p class="hint">Le petit chiffre indique le nombre de rendez-vous du jour (confirmés ou paiement en cours). « Délai dépassé » : il reste de la place, mais les clientes ne peuvent plus réserver en ligne car le délai minimum de ${nh} h est passé (réglable dans Horaires). Le signe ◐ indique un jour bloqué en partie seulement.</p>`;
   const why = sel ? ({ free: `Les clientes peuvent réserver ce jour-là (${sel.free} horaire${sel.free > 1 ? 's' : ''} de départ possible${sel.free > 1 ? 's' : ''}).`,
       full: sel.booked + (sel.held || 0) ? 'Plus aucune place : les rendez-vous ci-dessous occupent la journée.' : 'Plus aucune place sur vos horaires d’ouverture ce jour-là.',
       late: `Il reste de la place, mais ce jour est à moins de ${nh} h : les clientes ne peuvent plus le réserver en ligne. Pour l’ouvrir, réduisez le délai dans l’onglet Horaires. Vous pouvez aussi prendre le rendez-vous vous-même avec la cliente.`,
-      blocked: 'Vous avez bloqué cette journée.', closed: 'Jour fermé dans vos horaires. Pour l’ouvrir, modifiez l’onglet Horaires.', past: 'Jour passé.' })[sel.status] : '';
-  const items = sel && (sel.items || []).length ? `<div style="margin:10px 0 0">${sel.items.map(it => `<div class="row" style="align-items:flex-start;padding:8px 0;border-top:1px solid #e5e5e5"><div style="min-width:0"><b>${esc(it.time)} – ${esc(it.end)}</b> · ${esc(it.name)}<br><small class="muted">${esc(it.label)}</small>${it.status === 'held' ? `<br><small>Paiement en cours${it.until ? ', créneau gardé jusqu’à ' + esc(it.until) : ''}</small>` : ''}</div>${it.status === 'held' ? `<button class="btn small ghost" style="font-size:12px" data-act="la_release" data-id="${it.id}">${S.delArm === 'lrl:' + it.id ? 'Confirmer' : 'Libérer'}</button>` : '<span class="badge ok">Confirmé</span>'}</div>`).join('')}</div>` : (sel && sel.status !== 'past' ? '<p class="muted" style="margin:8px 0 0;font-size:14px">Aucun rendez-vous ce jour-là.</p>' : '');
+      blocked: 'Vous avez bloqué cette journée.' + ((sel.off || []).filter(o => o.reason).length ? ' Motif : ' + (sel.off || []).filter(o => o.reason).map(o => esc(o.reason)).join(' ; ') + '.' : ''), closed: 'Jour fermé dans vos horaires. Pour l’ouvrir, modifiez l’onglet Horaires.', past: 'Jour passé.' })[sel.status] : '';
+  const items = sel && (sel.items || []).length ? `<div style="margin:10px 0 0">${sel.items.map(it => `<div class="row" style="align-items:flex-start;padding:8px 0;border-top:1px solid #e5e5e5"><div style="min-width:0"><b>${esc(it.time)} – ${esc(it.end)}</b> · ${esc(it.name)}<br><small class="muted">${esc(it.label)}${it.manual ? ' · noté par vous' : ''}</small>${it.status === 'held' ? `<br><small>Paiement en cours${it.until ? ', créneau gardé jusqu’à ' + esc(it.until) : ''}</small>` : ''}</div>${it.status === 'held' ? `<button class="btn small ghost" style="font-size:12px" data-act="la_release" data-id="${it.id}">${S.delArm === 'lrl:' + it.id ? 'Confirmer' : 'Libérer'}</button>` : '<span class="badge ok">Confirmé</span>'}</div>`).join('')}</div>` : (sel && sel.status !== 'past' ? '<p class="muted" style="margin:8px 0 0;font-size:14px">Aucun rendez-vous ce jour-là.</p>' : '');
   const panel = sel ? `<div class="card"><h4>${new Date(sel.date + 'T12:00').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}</h4><p style="margin:0 0 4px"><b>${ST[sel.status]}</b></p><p class="muted" style="margin:0 0 10px;font-size:14px">${why}</p>${items}
-      <div style="margin-top:12px">${sel.status === 'blocked' ? `<button class="btn" data-act="la_calunblock" data-d="${sel.date}">Débloquer cette journée</button>` : (sel.status === 'free' || sel.status === 'full' || sel.status === 'late') ? `<button class="btn ghost" data-act="la_calblock" data-d="${sel.date}">Bloquer cette journée</button>${sel.booked ? '<p class="hint">Les rendez-vous déjà confirmés ne sont pas annulés : seules les nouvelles réservations sont empêchées.</p>' : ''}` : ''}</div></div>` : '<p class="muted" style="margin-top:12px">Touchez un jour pour voir ses rendez-vous, comprendre pourquoi il est complet, le bloquer ou le débloquer.</p>';
+      ${sel.partial ? '<p style="margin:10px 0 0;font-size:14px"><b>Une partie de cette journée est bloquée</b> : les clientes ne voient que les horaires restants.</p>' : ''}${calOff(sel, cal)}</div></div>` : '<p class="muted" style="margin-top:12px">Touchez un jour pour voir ses rendez-vous, comprendre pourquoi il est complet, le bloquer ou le débloquer.</p>';
   return `<div class="card"><div class="row"><button class="btn small ghost" data-act="la_calnav" data-k="-1" aria-label="Mois précédent">‹</button><b style="text-transform:capitalize">${ymLabel(cal.ym)}</b><button class="btn small ghost" data-act="la_calnav" data-k="1" aria-label="Mois suivant">›</button></div>
     ${cal.err ? `<p class="err">${esc(cal.err)}</p>` : ''}${cal.loading && !days.length ? '<p class="muted" role="status">Chargement…</p>' : ''}${grid}${days.length ? legend : ''}</div>${days.length ? panel : ''}
     ${agendaCard()}
@@ -1801,7 +1839,10 @@ function cancelBox(b) {
   const h = hoursLeft(b), dep = eur(c2e(b.deposit_cents)), arm = k => S.delArm === k + b.id;
   const btn = (r, label, conf, main) => `<button class="btn small ${main ? '' : 'ghost'}" style="${main ? '' : 'font-size:13px'}" data-act="la_cancel" data-id="${b.id}" data-r="${r}">${arm('la' + r + ':') ? conf : label}</button>`;
   const box = (tone, txt, main, alt) => `<div style="margin-top:12px;border-radius:14px;padding:12px 14px;background:${tone === 'ok' ? '#e9f6ee' : tone === 'warn' ? '#fdf1e1' : '#eeeeee'};border:1.5px solid var(--ink)"><p style="margin:0 0 10px;font-size:14px">${txt}</p><div class="row" style="gap:8px;flex-wrap:wrap;justify-content:flex-start">${main}${alt}</div></div>`;
-  if (h <= 0) return box('past', `<b>Rendez-vous passé.</b> La cliente est venue : marquez-le terminé. Elle n’est pas venue : l’acompte de ${dep} est conservé.`,
+  if ((b.snapshot || {}).manual) { const em = b.contact_email ? ' Elle recevra l’e-mail de remerciement.' : '';
+    return h <= 0 ? box('past', `<b>Rendez-vous passé.</b> Marquez-le terminé pour le ranger dans votre historique.${em}`, `<button class="btn small" data-act="la_complete" data-id="${b.id}">Marquer terminé</button>`, btn('0', 'Supprimer', 'Confirmer la suppression', false))
+      : box('ok', `<b>Rendez-vous noté par vous</b> (${inH(h)}), sans acompte. Si vous l’annulez, le créneau redevient disponible pour les clientes.`, btn('0', 'Annuler ce rendez-vous', 'Confirmer l’annulation', true), `<button class="btn small ghost" style="font-size:13px" data-act="la_complete" data-id="${b.id}">Marquer terminé</button>`); }
+  if (h <= 0) return box('past', `<b>Rendez-vous passé.</b> La cliente est venue : marquez-le terminé, elle reçoit aussitôt un <b>e-mail de remerciement</b> (et son code promo si elle y a droit). Elle n’est pas venue : l’acompte de ${dep} est conservé.`,
       `<button class="btn small" data-act="la_complete" data-id="${b.id}">Marquer terminé</button>`, btn('2', 'Cliente absente', 'Confirmer : absente, acompte conservé', false));
   if (h >= 24) return box('ok', `<b>Plus de 24 h avant</b> le rendez-vous (${inH(h)}). Si la cliente annule maintenant, son acompte de <b>${dep}</b> lui est remboursé.`,
       btn('1', `Annuler et rembourser ${dep}`, `Confirmer : annuler et rembourser ${dep}`, true), btn('0', 'Annuler sans rembourser', 'Confirmer : sans remboursement', false));
@@ -1809,6 +1850,8 @@ function cancelBox(b) {
       btn('0', 'Annuler sans rembourser', 'Confirmer : acompte conservé', true), btn('1', `Rembourser quand même ${dep}`, `Confirmer : rembourser ${dep}`, false))
     + `<div class="row" style="margin-top:8px;justify-content:flex-start"><button class="btn small ghost" style="font-size:13px" data-act="la_complete" data-id="${b.id}">Marquer terminé</button></div>`;
 }
+function doneInfo(b) { const d = (b.snapshot || {}).done; if (b.status !== 'completed' || !d || d.noEmail) return ''; const KC = { loyalty: 'code fidélité', referral_gift: 'code à offrir', referral_thanks: 'code merci à la marraine' }, cs = (d.codes || []).map(k => KC[k] || 'code');
+  return `<p style="margin:10px 0 0;font-size:14px">${d.thanked ? '<b style="color:#1f7a3a">✓ E-mail de remerciement envoyé</b>' : '<b>E-mail de remerciement non parti</b> : remerciez la cliente par message.'}${cs.length ? '<br>✓ Envoyé aussi : ' + cs.join(', ') : ''}</p>`; }
 function cancelInfo(b) { const c = (b.snapshot || {}).cancel; if (!c) return ''; const dep = eur(c2e(c.amount || b.deposit_cents));
   return `<p style="margin:10px 0 0;font-size:14px">${c.refunded ? `<b style="color:#1f7a3a">Acompte de ${dep} remboursé</b>, le ${new Date(c.at).toLocaleDateString('fr-FR',{timeZone:'Europe/Paris'})} (visible chez la cliente sous 5 à 10 jours ouvrés).` : c.noShow ? `<b>Cliente absente</b> : acompte de ${dep} conservé.` : `<b>Acompte de ${dep} conservé</b> (annulation sans remboursement).`}</p>`; }
 /* Code promo (fidélité, parrainage) : vérifié par le serveur */
@@ -1868,7 +1911,7 @@ function onForm(s) {
 }
 document.addEventListener('input', e => { const t = e.target; if (!t.dataset || !t.dataset.on) return; const o = onState(t.dataset.s); o[t.dataset.on] = t.value; LIVE.onOpen = t.dataset.s;
   if (t.dataset.on === 'group') { render(); return; } const pv = document.getElementById('on-prev-' + t.dataset.s); if (pv) pv.innerHTML = onPreview(o); }, true);
-document.addEventListener('toggle', e => { const d = e.target; if (d.dataset && d.dataset.onDet) LIVE.onOpen = d.open ? d.dataset.onDet : (LIVE.onOpen === d.dataset.onDet ? null : LIVE.onOpen); }, true);
+document.addEventListener('toggle', e => { const d = e.target; if (d.dataset && d.dataset.hairDet) LIVE.hairOpen = d.open ? d.dataset.hairDet : (LIVE.hairOpen === d.dataset.hairDet ? null : LIVE.hairOpen); if (d.dataset && d.dataset.onDet) LIVE.onOpen = d.open ? d.dataset.onDet : (LIVE.onOpen === d.dataset.onDet ? null : LIVE.onOpen); }, true);
 /* ---------- Notifications sur ce téléphone (Web Push) ---------- */
 const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 const isStandalone = () => { try { return matchMedia('(display-mode: standalone)').matches || navigator.standalone === true; } catch (e) { return false; } };
@@ -1919,15 +1962,47 @@ function fbCard(stage) {
       <button class="btn small" style="margin-top:10px" data-act="fb_done">Envoyer</button>` : ''}</div>`;
 }
 document.addEventListener('input', e => { const t = e.target; if (t.dataset && t.dataset.fb && S.fb) S.fb[t.dataset.fb] = t.value; }, true);
+/* Avis : j’aime (un par appareil) et commentaires des clientes (publiés après validation) */
+const rvRand = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+const rvVoter = () => { try { let v = localStorage.getItem('blvn-voter'); if (!v) { v = rvRand(); localStorage.setItem('blvn-voter', v); } return v; } catch (e) { return LIVE.voter || (LIVE.voter = rvRand()); } };
+const rvLiked = () => { if (!LIVE.liked) { try { LIVE.liked = new Set(JSON.parse(localStorage.getItem('blvn-liked') || '[]')); } catch (e) { LIVE.liked = new Set(); } } return LIVE.liked; };
+const rvSaveLiked = () => { try { localStorage.setItem('blvn-liked', JSON.stringify([...rvLiked()].slice(-300))); } catch (e) {} };
+function rvExtra(r) {
+  const on = rvLiked().has(r.id), op = S.rvOpen === r.id, sm = 'font-size:13px;padding:5px 14px';
+  return `${(r.replies || []).map(x => `<p style="margin:8px 0 0;padding-left:12px;border-left:2px solid var(--ink);font-size:14px"><b>${esc(x.author)}</b> · ${esc(x.comment)}</p>`).join('')}
+    <div class="row" style="justify-content:flex-start;gap:8px;margin-top:12px;flex-wrap:wrap"><button class="btn small ${on ? '' : 'ghost'}" style="${sm}" data-act="rv_like" data-id="${r.id}" aria-pressed="${on}" aria-label="${on ? 'Je n’aime plus' : 'J’aime'} cet avis">${on ? '♥' : '♡'} ${r.likes || 0}</button><button class="btn small ghost" style="${sm}" data-act="rv_open" data-id="${r.id}" aria-expanded="${op}">Commenter</button>${r.owner ? '<small class="muted">♥ Aimé par blvn_braids</small>' : ''}</div>
+    ${op ? (S.rvSent === r.id ? '<p class="muted" role="status" style="margin:10px 0 0">Merci ! Votre commentaire apparaîtra ici après validation par la coiffeuse.</p>' : `<div style="margin-top:10px"><label for="rv-n" class="muted">Votre prénom</label><input id="rv-n" type="text" maxlength="60" autocomplete="given-name" style="margin-bottom:8px"><label for="rv-c" class="muted">Votre commentaire</label><textarea id="rv-c" rows="2" maxlength="400"></textarea><button class="btn small" style="margin-top:8px" data-act="rv_send" data-id="${r.id}">Envoyer</button></div>`) : ''}`;
+}
+Object.assign(ACT, {
+  rv_like(el) { const id = el.dataset.id, L_ = rvLiked(), on = !L_.has(id), r = S.reviews.find(x => String(x.id) === id); if (!r) return 'stop';
+    on ? L_.add(id) : L_.delete(id); r.likes = Math.max(0, (r.likes || 0) + (on ? 1 : -1)); rvSaveLiked();
+    fetch(API('site-content'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: 'like', id, voter: rvVoter(), on }) })
+      .then(x => x.json().then(j => { if (x.ok && typeof j.likes === 'number') { r.likes = j.likes; render(); } else if (!x.ok) { on ? L_.delete(id) : L_.add(id); r.likes = Math.max(0, r.likes + (on ? -1 : 1)); rvSaveLiked(); flash(j.error || 'Action impossible'); render(); } })).catch(() => {});
+    return 'keep'; },
+  rv_open(el) { S.rvOpen = S.rvOpen === el.dataset.id ? null : el.dataset.id; S.rvSent = null; return 'keep'; },
+  rv_send(el) { const who = val('rv-n').trim(), t = val('rv-c').trim(), id = el.dataset.id;
+    if (who.length < 2) { flash('Indiquez votre prénom'); return 'stop'; } if (t.length < 2) { flash('Écrivez votre commentaire'); return 'stop'; }
+    el.disabled = true;
+    fetch(API('site-content'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: 'reply', id, author: who, comment: t }) })
+      .then(x => x.json().then(j => { if (x.ok) { S.rvSent = id; render(); } else { flash(j.error || 'Envoi impossible'); el.disabled = false; } })).catch(() => { flash('Connexion impossible'); el.disabled = false; });
+    return 'stop'; },
+  la_rlike(el) { liveAdminPost({ action: 'review_like', id: el.dataset.id, on: el.dataset.on === '1' }, el.dataset.on === '1' ? 'Avis aimé' : 'J’aime retiré'); return 'stop'; },
+  la_rpub(el) { liveAdminPost({ action: 'reply_status', id: el.dataset.id }, 'Commentaire publié'); return 'stop'; },
+  la_rpdel(el) { const k = 'lp:' + el.dataset.id; if (S.delArm !== k) { S.delArm = k; return 'keep'; } S.delArm = ''; liveAdminPost({ action: 'reply_delete', id: el.dataset.id }, 'Commentaire supprimé'); return 'stop'; },
+  la_fbok(el) { liveAdminPost({ action: 'feedback_resolve', issue: el.dataset.k }, 'Noté : ce point est réglé'); return 'stop'; },
+  la_calmode(el) { if (LIVE.cal) { LIVE.cal.of = val('la-of') || LIVE.cal.of; LIVE.cal.ot = val('la-ot') || LIVE.cal.ot; LIVE.cal.om = val('la-om'); LIVE.cal.mode = el.dataset.k; } return 'keep'; },
+  la_calreason(el) { if (LIVE.cal) { LIVE.cal.om = val('la-om'); LIVE.cal.editR = LIVE.cal.editR === el.dataset.id ? null : el.dataset.id; } return 'keep'; },
+  la_calreason_ok(el) { const r = val('la-or').trim(); if (LIVE.cal) LIVE.cal.editR = null; liveAdminPost({ action: 'timeoff_reason', id: el.dataset.id, reason: r }, r ? 'Motif enregistré' : 'Motif retiré'); return 'stop'; },
+});
 function fbTab(d) {
   const F = d.feedback || [], n = F.length; if (!n) return '<div class="card"><h4>Aucune réponse pour l’instant</h4><p class="muted" style="margin:0">Après chaque réservation, vos clientes voient une question « Réserver, c’était comment ? ». Leurs réponses apparaîtront ici.</p></div>';
   const avg = F.reduce((t, x) => t + x.rating, 0) / n, cnt = r => F.filter(x => x.rating === r).length, easy = Math.round((cnt(4) + cnt(3)) / n * 100);
-  const tally = FB_I.map(([k, l]) => [l, F.filter(x => (x.issues || []).includes(k)).length]).filter(x => x[1]).sort((a, b) => b[1] - a[1]);
+  const done = (x, k) => (x.resolved || []).includes(k), tally = FB_I.map(([k, l]) => [l, F.filter(x => (x.issues || []).includes(k) && !done(x, k)).length, k]).filter(x => x[1]).sort((a, b) => b[1] - a[1]), fixed = F.some(x => (x.issues || []).some(k => done(x, k)));
   const lab = r => (FB_R.find(x => x[0] === r) || [])[2] || '', emo = r => (FB_R.find(x => x[0] === r) || [])[1] || '';
   return `<div class="card"><h4>En résumé</h4><div class="sum"><span>Réponses</span><b>${n}</b></div><div class="sum"><span>Trouvent la réservation facile</span><b>${easy} %</b></div><div class="sum"><span>Note moyenne</span><b>${avg.toFixed(1).replace('.', ',')} / 4</b></div>
       <div style="margin-top:12px">${FB_R.map(([r, e, l]) => `<div style="display:flex;align-items:center;gap:8px;margin:6px 0;font-size:14px"><span style="width:104px">${e} ${l}</span><span style="flex:1;height:12px;border:1.5px solid var(--ink);border-radius:8px;overflow:hidden"><i style="display:block;height:100%;width:${Math.round(cnt(r) / n * 100)}%;background:var(--ink)"></i></span><b style="width:26px;text-align:right">${cnt(r)}</b></div>`).join('')}</div></div>
-    <div class="card"><h4>Ce qui coince le plus</h4>${tally.length ? tally.map(([l, c]) => `<div class="sum"><span>${l}</span><b>${c} fois</b></div>`).join('') + '<p class="hint" style="margin-top:8px">C’est ici que vous voyez quoi améliorer en priorité : photos des modèles, clarté des prix, créneaux, paiement.</p>' : '<p class="muted" style="margin:0">Aucun blocage signalé pour l’instant.</p>'}</div>
-    <h3>Toutes les réponses</h3>${F.map(x => `<div class="card"><div class="row"><b>${emo(x.rating)} ${lab(x.rating)}</b><small class="muted">${new Date(x.created_at).toLocaleDateString('fr-FR',{timeZone:'Europe/Paris'})} · ${x.stage === 'request' ? 'demande de tarif' : 'réservation payée'}</small></div>${(x.issues || []).length ? `<p style="margin:6px 0 0;font-size:14px">A coincé : ${x.issues.map(k => (FB_I.find(i => i[0] === k) || [])[1] || k).join(', ')}</p>` : ''}${x.comment ? `<p style="margin:6px 0 0">« ${esc(x.comment)} »</p>` : ''}<div class="row" style="justify-content:flex-end;margin-top:6px"><button class="btn small ghost" style="font-size:12px;padding:4px 12px" data-act="la_fbdel" data-k="${esc(x.key)}">${S.delArm === 'lf:' + x.key ? 'Confirmer' : 'Supprimer'}</button></div></div>`).join('')}`;
+    <div class="card"><h4>Ce qui coince le plus</h4>${tally.length ? tally.map(([l, c, k]) => `<div class="sum" style="align-items:center"><span>${l} · <b>${c} fois</b></span><button class="btn small ghost" style="font-size:12px;padding:5px 12px;white-space:nowrap" data-act="la_fbok" data-k="${k}">C’est réglé</button></div>`).join('') + '<p class="hint" style="margin-top:8px">Une fois le souci corrigé, touchez « C’est réglé » : la ligne disparaît. Elle ne revient que si une nouvelle cliente signale de nouveau ce point.</p>' : `<p class="muted" style="margin:0">${fixed ? 'Rien à signaler en ce moment : les points remontés ont été réglés.' : 'Aucun blocage signalé pour l’instant.'}</p>`}</div>
+    <h3>Toutes les réponses</h3>${F.map(x => `<div class="card"><div class="row"><b>${emo(x.rating)} ${lab(x.rating)}</b><small class="muted">${new Date(x.created_at).toLocaleDateString('fr-FR',{timeZone:'Europe/Paris'})} · ${x.stage === 'request' ? 'demande de tarif' : 'réservation payée'}</small></div>${(x.issues || []).length ? `<p style="margin:6px 0 0;font-size:14px">A coincé : ${x.issues.map(k => ((FB_I.find(i => i[0] === k) || [])[1] || k) + (done(x, k) ? ' <span class="badge ok">réglé</span>' : '')).join(', ')}</p>` : ''}${x.comment ? `<p style="margin:6px 0 0">« ${esc(x.comment)} »</p>` : ''}<div class="row" style="justify-content:flex-end;margin-top:6px"><button class="btn small ghost" style="font-size:12px;padding:4px 12px" data-act="la_fbdel" data-k="${esc(x.key)}">${S.delArm === 'lf:' + x.key ? 'Confirmer' : 'Supprimer'}</button></div></div>`).join('')}`;
 }
 /* ---------- Agenda et rappels de la gérante ---------- */
 function agendaCard() {
@@ -1947,14 +2022,34 @@ function agendaCard() {
 /* ---------- Planning : à venir, à clôturer, historique, annulés ---------- */
 const BK_ST = { held: 'Paiement en cours', confirmed: 'Confirmé', completed: 'Terminé', cancelled: 'Annulé', expired: 'Paiement non abouti' };
 function bkCard(b) { const sn = b.snapshot || {}, st = BK_ST[b.status] || b.status;
-  return `<div class="card"><div class="row" style="align-items:flex-start;gap:8px"><div style="min-width:0;flex:1"><b>${esc(b.client_name || '')}</b><br><span class="muted">${esc(sn.label || '')}<br>${esc(b.when)} · ${dur(b.duration_min)}<br>${esc(b.contact_email)} · ${esc(b.contact_phone)}</span>${(sn.summary || []).length ? `<ul class="dlist">${sn.summary.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}${b.client_note ? `<br><span class="muted">« ${esc(b.client_note)} »</span>` : ''}${b.at_home ? `<br><span class="muted">À domicile : ${esc((b.intervention_address || {}).text || '')}</span>` : ''}<br><span class="muted">Total ${eur(c2e(b.total_cents))} · acompte ${eur(c2e(b.deposit_cents))} · reste ${eur(c2e(b.balance_cents))}</span></div><span class="badge ${b.status === 'confirmed' ? 'ok' : ''}" style="flex:none;white-space:nowrap">${st}</span></div>
-      ${b.status === 'confirmed' ? cancelBox(b) : ''}${b.status === 'cancelled' ? cancelInfo(b) : ''}
+  return `<div class="card"><div class="row" style="align-items:flex-start;gap:8px"><div style="min-width:0;flex:1"><b>${esc(b.client_name || '')}</b><br><span class="muted">${esc(sn.label || '')}<br>${esc(b.when)} · ${dur(b.duration_min)}${[b.contact_email, b.contact_phone].filter(Boolean).length ? '<br>' + [b.contact_email, b.contact_phone].filter(Boolean).map(esc).join(' · ') : ''}</span>${sn.manual ? '<br><span class="badge" style="margin-top:6px">Noté par vous · sans acompte</span>' : ''}${(sn.summary || []).length ? `<ul class="dlist">${sn.summary.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}${b.client_note ? `<br><span class="muted">« ${esc(b.client_note)} »</span>` : ''}${b.at_home ? `<br><span class="muted">À domicile : ${esc((b.intervention_address || {}).text || '')}</span>` : ''}<br><span class="muted">${sn.manual ? 'À régler sur place : ' + eur(c2e(b.total_cents)) : `Total ${eur(c2e(b.total_cents))} · acompte ${eur(c2e(b.deposit_cents))} · reste ${eur(c2e(b.balance_cents))}`}</span></div><span class="badge ${b.status === 'confirmed' ? 'ok' : ''}" style="flex:none;white-space:nowrap">${st}</span></div>
+      ${(sn.extras || []).length ? `<ul class="dlist">${sn.extras.map(x => `<li>Ajouté sur place : ${esc(x.label)} · + ${eur(c2e(x.amount))}</li>`).join('')}</ul>` : ''}
+      ${b.status === 'confirmed' ? `<details style="margin-top:10px" ${LIVE.exOpen === b.id ? 'open' : ''}><summary>Ajouter un supplément sur place</summary><p class="hint" style="margin-top:8px">Pour ce que vous facturez en plus le jour du rendez-vous (perles, démêlage, retouche…). Le montant s’ajoute au <b>reste à régler sur place</b> ; l’acompte ne change pas.</p>
+        <label class="fl" for="la-xl-${b.id}" style="margin-top:0">Quoi</label><input id="la-xl-${b.id}" type="text" maxlength="80" placeholder="Ex. : perles, démêlage">
+        <div class="row" style="gap:8px;justify-content:flex-start;align-items:flex-end;margin-top:8px"><div><label class="fl" for="la-xa-${b.id}" style="margin-top:0">Montant</label><div class="fwrap" style="width:120px"><input id="la-xa-${b.id}" type="number" min="0" step="any" inputmode="decimal" placeholder="Ex. : 12" style="width:100%;padding-right:26px"><span class="sfx">€</span></div></div><button class="btn small" data-act="la_extra" data-id="${b.id}">Ajouter au total</button></div></details>` : ''}
+      ${b.status === 'confirmed' ? cancelBox(b) : ''}${b.status === 'cancelled' ? cancelInfo(b) : ''}${doneInfo(b)}
       ${b.status === 'held' ? `<div style="margin-top:12px;border-radius:14px;padding:12px 14px;background:#fdf1e1;border:1.5px solid var(--ink)"><p style="margin:0 0 10px;font-size:14px"><b>La cliente est sur la page de paiement</b>, ou l’a quittée sans payer. Le créneau lui est gardé${b.hold_expires_at ? ` jusqu’à <b>${new Date(b.hold_expires_at).toLocaleTimeString('fr-FR', { timeZone:'Europe/Paris', hour: '2-digit', minute: '2-digit' })}</b>` : ' 30 minutes'}, puis il se libère tout seul et vous êtes prévenue. Dès que l’acompte est payé, ce rendez-vous passe à « Confirmé ».</p><button class="btn small ghost" data-act="la_release" data-id="${b.id}">${S.delArm === 'lrl:' + b.id ? 'Confirmer : libérer le créneau' : 'Libérer le créneau maintenant'}</button></div>` : ''}
       ${b.status === 'expired' ? `<p style="margin:10px 0 0;font-size:14px"><b>Paiement non abouti :</b> aucun montant débité, créneau libéré. La cliente a reçu un e-mail d’explication. Vous pouvez la recontacter.</p>` : ''}</div>`; }
 /* Ligne compacte pour l’historique : on déplie pour voir le détail */
 function bkLine(b) { const sn = b.snapshot || {}, open = LIVE.planOpen === b.id;
   return open ? `<div><button class="btn small ghost" style="margin:0 0 6px;font-size:13px" data-act="la_planopen" data-id="">Replier</button>${bkCard(b)}</div>`
     : `<button data-act="la_planopen" data-id="${b.id}" style="display:block;width:100%;text-align:left;background:var(--paper);border:1.5px solid var(--ink);border-radius:16px;padding:10px 14px;margin:0 0 8px;font:inherit;color:var(--ink);cursor:pointer"><span class="row" style="gap:8px;align-items:flex-start"><span style="min-width:0;flex:1"><b>${esc(b.client_name || '')}</b><br><small class="muted">${esc(b.when)} · ${esc(sn.label || '')}</small></span><span style="flex:none;text-align:right"><span class="badge" style="white-space:nowrap">${BK_ST[b.status] || b.status}</span><br><small class="muted">${eur(c2e(b.total_cents))}</small></span></span></button>`; }
+function manForm(d) { const m = LIVE.man; if (!m) return ''; const VS = (d.variants || []), SV = d.services || [];
+  const opts = SV.map(sv => { const vs = VS.filter(v => v.serviceId === sv.id); return vs.length ? `<optgroup label="${esc(sv.name)}">${vs.map(v => `<option value="${v.id}" ${m.variantId === v.id ? 'selected' : ''}>${esc((v.group ? v.group + ' · ' : '') + v.label)}${v.price != null ? ' · ' + eur(c2e(v.price)) : ''}${v.duration ? ' · ' + dur(v.duration) : ''}</option>`).join('')}</optgroup>` : ''; }).join('');
+  return `<div class="card" id="la-man"><div class="row"><h4 style="margin:0">Noter un rendez-vous</h4><button class="btn small ghost" style="font-size:12px" data-act="la_manclose">Fermer</button></div>
+    <p class="muted" style="font-size:14px;margin:8px 0 0">Pour un proche ou une personne qui a pris rendez-vous directement avec vous. <b>Aucun acompte</b> n’est demandé et <b>aucun e-mail</b> ne part à l’enregistrement. Le créneau n’est plus proposé aux clientes sur le site.</p>
+    ${m.err ? `<p class="err" role="alert">${esc(m.err)}</p>` : ''}
+    <label class="fl" for="la-mn">Nom</label><input id="la-mn" type="text" maxlength="80" value="${esc(m.name || '')}" placeholder="Ex. : Awa">
+    <label class="fl" for="la-mv">Coiffure</label><select id="la-mv" class="sel" style="max-width:100%"><option value="">Choisir un modèle…</option>${opts}</select>
+    <label class="fl" for="la-md">Jour</label><input id="la-md" type="date" value="${esc(m.date || '')}">
+    <div class="row" style="gap:10px;align-items:flex-end"><div style="flex:1;min-width:0"><label class="fl" for="la-mt">De</label><input id="la-mt" type="time" step="900" value="${esc(m.time || '')}"></div><div style="flex:1;min-width:0"><label class="fl" for="la-mte">À</label><input id="la-mte" type="time" step="900" value="${esc(m.end || '')}"></div></div>
+    <p class="hint">Le créneau est occupé <b>exactement de l’heure de début à l’heure de fin</b> : les clientes ne peuvent plus le réserver, et les horaires proposés se mettent à jour tout seuls. Comptez votre pause dedans si vous en voulez une. Heure de fin vide : la durée du modèle est reprise.</p>
+    <label class="fl" for="la-mpr">Prix</label><div class="fwrap" style="max-width:180px"><input id="la-mpr" type="number" min="0" step="any" inputmode="decimal" value="${esc(m.price || '')}" placeholder="Du modèle" style="width:100%;padding-right:26px"><span class="sfx">€</span></div>
+    <p class="hint">Prix vide : celui du modèle est repris. Mettez 0 € si vous l’offrez.</p>
+    <label class="fl" for="la-mno">Note <span class="muted">(vous seule la voyez)</span></label><textarea id="la-mno" maxlength="500" rows="2" placeholder="Ex. : amie, elle apporte ses mèches, paiement en espèces…">${esc(m.note || '')}</textarea>
+    <label class="fl" for="la-mp">Téléphone <span class="muted">(facultatif)</span></label><input id="la-mp" type="text" inputmode="tel" autocomplete="off" maxlength="30" value="${esc(m.phone || '')}">
+    <label class="fl" for="la-me">E-mail <span class="muted">(facultatif : sert seulement à l’e-mail de remerciement à la fin)</span></label><input id="la-me" type="text" inputmode="email" autocapitalize="off" autocomplete="off" maxlength="160" value="${esc(m.email || '')}">
+    <button class="btn" style="margin-top:14px" data-act="la_mansave">Enregistrer le rendez-vous</button></div>`; }
 function planTab(d) {
   const all = d.bookings || [], now = Date.now(), T = b => new Date(b.starts_at).getTime(), q = (LIVE.planQ || '').trim().toLowerCase();
   const match = b => !q || [b.client_name, b.contact_email, b.contact_phone, (b.snapshot || {}).label].some(x => String(x || '').toLowerCase().includes(q));
@@ -1971,7 +2066,8 @@ function planTab(d) {
   else if (seg === 'todo') list = `<p class="muted">Ces rendez-vous sont passés mais pas encore clôturés. Marquez-les <b>terminés</b> (c’est ce qui envoie les codes fidélité et parrainage) ou signalez une <b>absence</b>.</p>` + (todo.length ? todo.map(bkCard).join('') : empty('Rien à clôturer : tout est à jour.'));
   else { const src = (seg === 'done' ? done : off).filter(match);
     list = `<p class="muted">${seg === 'done' ? 'Votre historique des 6 derniers mois. Touchez une ligne pour voir le détail.' : 'Rendez-vous annulés et paiements non aboutis. Touchez une ligne pour voir le détail et recontacter la cliente.'}</p>` + search + `<div id="plan-list">${src.length ? src.map(bkLine).join('') : empty(q ? 'Aucun résultat pour cette recherche.' : 'Rien ici pour l’instant.')}</div>`; }
-  return bar + list;
+  const add = LIVE.man ? manForm(d) : `<button class="btn ghost" style="margin:0 0 14px" data-act="la_manopen">+ Noter un rendez-vous moi-même</button>`;
+  return add + bar + list;
 }
 document.addEventListener('input', e => { const t = e.target; if (!t.dataset || !t.dataset.planq) return; LIVE.planQ = t.value; clearTimeout(LIVE.planQT); LIVE.planQT = setTimeout(() => { const pos = t.selectionStart; render(); const n = document.querySelector('[data-planq]'); if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) {} } }, 250); }, true);
 const WD = ['', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi', 'Dimanche'];
@@ -1980,7 +2076,7 @@ function liveAdmin() {
   if (!LIVE.data && !LIVE.adminLoading) setTimeout(liveAdminLoad, 0);
   const d = LIVE.data; if (!d) return `<h2>Administration</h2><p class="muted" role="status">${LIVE.adminLoading ? 'Chargement…' : (LIVE.msg || '')}</p>`;
   const todo = d.requests.filter(r => r.status === 'price_or_duration_missing' || r.status === 'to_verify');
-  const tabs = [['todo', 'À traiter' + (todo.length ? ` <span class="badge">${todo.length}</span>` : '')], ['plan', 'Planning' + ((n => n ? ` <span class="badge">${n}</span>` : '')((d.bookings || []).filter(b => b.status === 'confirmed' && new Date(b.starts_at).getTime() < Date.now()).length))], ['cal', 'Calendrier'], ['models', 'Modèles'], ['hours', 'Horaires'], ['codes', 'Codes promo'], ['feedback', 'Satisfaction' + ((d.feedback || []).length ? ` <span class="badge">${d.feedback.length}</span>` : '')], ['content', 'Galerie et avis' + ((d.reviews || []).some(r => r.status === 'pending') ? ` <span class="badge">${d.reviews.filter(r => r.status === 'pending').length}</span>` : '')]];
+  const tabs = [['todo', 'À traiter' + (todo.length ? ` <span class="badge">${todo.length}</span>` : '')], ['plan', 'Planning' + ((n => n ? ` <span class="badge">${n}</span>` : '')((d.bookings || []).filter(b => b.status === 'confirmed' && new Date(b.starts_at).getTime() < Date.now()).length))], ['cal', 'Calendrier'], ['models', 'Modèles'], ['hours', 'Horaires'], ['codes', 'Codes promo'], ['feedback', 'Satisfaction' + ((d.feedback || []).length ? ` <span class="badge">${d.feedback.length}</span>` : '')], ['content', 'Galerie et avis' + (((n => n ? ` <span class="badge">${n}</span>` : '')((d.reviews || []).reduce((t, r) => t + (r.status === 'pending' ? 1 : 0) + (r.replies || []).filter(x => x.status === 'pending').length, 0))))]];
   let body = '';
   if (LIVE.tab === 'todo') body = todo.length ? todo.map(r => { const a = r.answers || {}; return `<div class="card"><div class="row" style="align-items:flex-start"><div style="min-width:0"><b>${esc(r.client_name || '')}</b><br><span class="muted">${esc(r.contact_email)} · ${esc(r.contact_phone)}</span></div><span class="badge">À valider</span></div>
       ${a.photo ? `<img class="preview" src="${a.photo}" alt="Photo d’inspiration">` : ''}${r.ai_suggestion && (r.ai_suggestion.style || r.ai_suggestion.label) ? `<p class="muted" style="margin:8px 0 0">Piste de l’IA (visible par vous seulement) : ${esc([r.ai_suggestion.style, r.ai_suggestion.label].filter(Boolean).join(' · '))}</p>` : ''}
@@ -1994,7 +2090,7 @@ function liveAdmin() {
   if (LIVE.tab === 'feedback') body = `<p class="muted">Ce que vos clientes pensent de la réservation en ligne. Réponses anonymes, données juste après la réservation.</p>` + fbTab(d);
   if (LIVE.tab === 'codes') { const P = d.promos || [], KT = { loyalty: 'Fidélité', referral_gift: 'À offrir', referral_thanks: 'Merci parrainage' }, now = Date.now();
     const stt = p => p.used_at ? `<span class="badge">Utilisé le ${new Date(p.used_at).toLocaleDateString('fr-FR',{timeZone:'Europe/Paris'})}</span>` : new Date(p.expires_at).getTime() < now ? '<span class="badge">Expiré</span>' : '<span class="badge ok">Actif</span>';
-    body = `<div class="card"><h4>Comment ça marche</h4><p style="margin:0;font-size:14px">Quand vous touchez <b>« Marquer terminé »</b> sur un rendez-vous de plus de 35 € (prix du modèle), le site envoie automatiquement par e-mail : un <b>code à offrir</b> à une amie (−5 € sur sa première visite), et au <b>4e rendez-vous</b> un <b>code fidélité</b> (−5 € sur le 5e). Quand l’amie est venue, la cliente reçoit un <b>code merci</b> (−5 €). Chaque code sert une seule fois et expire au bout de 6 mois.</p></div>`
+    body = `<div class="card"><h4>Comment ça marche</h4><p style="margin:0;font-size:14px">Quand vous touchez <b>« Marquer terminé »</b>, la cliente reçoit toujours un <b>e-mail de remerciement</b>. Et si le rendez-vous fait plus de 35 € (prix du modèle), le site envoie en plus, dans un e-mail à part : un <b>code à offrir</b> à une amie (−5 € sur sa première visite), et au <b>4e rendez-vous</b> un <b>code fidélité</b> (−5 € sur le 5e). Quand l’amie est venue, la cliente reçoit un <b>code merci</b> (−5 €). Chaque code sert une seule fois et expire au bout de 6 mois.</p></div>`
       + (P.length ? P.map(p => `<div class="card"><div class="row"><b style="letter-spacing:.06em">${esc(p.code)}</b>${stt(p)}</div><small class="muted">${KT[p.kind] || p.kind} · ${eur(c2e(p.amount_cents))} · ${esc(p.owner_name || '')} (${esc(p.owner_email)}) · envoyé le ${new Date(p.created_at).toLocaleDateString('fr-FR',{timeZone:'Europe/Paris'})}</small></div>`).join('') : '<div class="card"><p class="muted" style="margin:0">Aucun code envoyé pour l’instant.</p></div>'); }
   if (LIVE.tab === 'models') { const VS = d.variants || [], SV = d.services || [], CT = d.categories || [];
     const miss = VS.filter(v => !v.hidden && v.duration == null && v.price != null).length;
@@ -2010,7 +2106,29 @@ function liveAdmin() {
         if (!ask) continue; if (!ref) return no + ` : indiquez la ${nom} comprise dans le prix.`;
         const miss = list.filter(([k]) => k !== ref && supp[k] == null).map(x => x[1]);
         if (miss.length) parts.push(`${nom} ${miss.join(', ')}`); }
-      return ok + (parts.length ? `, sauf si la cliente choisit : ${parts.join(' ; ')} (supplément non renseigné → demande).` : ' pour tous les choix.'); };
+      { const hs = (v.hair || []).length ? v.hair : ((s.hair || {}).types || []), hm = hs.filter(t => t.p == null).map(t => t.l); if (hm.length) parts.push(`mèches fournies ${hm.join(', ')}`); }
+      return ok + (parts.length ? `, sauf si la cliente choisit : ${parts.join(' ; ')} (prix non renseigné → demande).` : ' pour tous les choix.'); };
+    const HAIR_EX = [['Synthétiques', ''], ['Naturelles', ''], ['Semi-naturelles', '']], HAIR_TX = ['Lisse', 'Body wave', 'Deep wave', 'Water wave', 'Loose wave', 'Kinky curly', 'French curls', 'Boucles bohèmes'];
+    const hairForm = v => { const H = v.hair || [], inh = !H.length ? ((svOf(v).hair || {}).types || []) : [], fam = VS.filter(x => x.serviceId === v.serviceId && (x.group || '') === (v.group || '')).length;
+      return `<details style="margin-top:10px" ${LIVE.hairOpen === v.id ? 'open' : ''} data-hair-det="${v.id}"><summary>Mèches fournies : prix pour ce modèle (${H.length})</summary>
+        <p class="hint" style="margin-top:8px">Si la cliente vous demande de fournir les mèches, elle choisit un type ci-dessous et le prix s’ajoute tout seul : elle paie son acompte sans passer par une demande. <b>Prix vide</b> = « à confirmer » : elle vous envoie une demande. Dès qu’un modèle a ses propres mèches, la cliente ne voit plus que celles-ci pour ce modèle.</p>
+        ${H.length ? H.map(t => `<div style="padding:8px 0;border-top:1px solid #e5e5e5"><div class="row" style="gap:8px;justify-content:flex-start;align-items:center;flex-wrap:wrap"><input id="la-hl-${t.id}" type="text" maxlength="60" value="${esc(t.l)}" aria-label="Matière" placeholder="Matière" style="flex:1 1 110px;min-width:0"><input id="la-ht-${t.id}" type="text" maxlength="60" value="${esc(t.tx || '')}" aria-label="Texture ou boucles" placeholder="Texture / boucles" style="flex:1 1 110px;min-width:0"><div class="fwrap" style="width:104px"><input id="la-hp-${t.id}" type="number" min="0" step="any" inputmode="decimal" placeholder="Prix" value="${t.p == null ? '' : c2e(t.p)}" aria-label="Prix" style="width:100%;padding-right:26px"><span class="sfx">€</span></div></div>
+            <small class="muted" style="display:block;margin-top:6px">${t.unit ? 'Prix d’un seul ' + esc(t.unit) + ' : multiplié par le nombre que la cliente indique' : 'Prix fixe, peu importe le nombre de paquets'}</small>${t.unit ? `<div class="row" style="gap:8px;justify-content:flex-start;align-items:center;margin-top:6px"><label for="la-hs-${t.id}" style="font-size:14px;flex:1">Nombre de ${esc(t.unit)}s conseillé pour ce modèle</label><input id="la-hs-${t.id}" type="number" min="1" max="40" inputmode="numeric" value="${t.sug || ''}" placeholder="Ex. : 5" style="width:84px"></div>` : ''}<div class="row" style="gap:8px;justify-content:flex-start;align-items:center;margin-top:6px"><button class="btn small" style="font-size:12px" data-act="la_hairsave" data-id="${t.id}" data-v="${v.id}">Enregistrer</button><button class="btn small ghost" style="font-size:12px" data-act="la_hairdel" data-id="${t.id}" data-v="${v.id}">${S.delArm === 'lh:' + t.id ? 'Confirmer' : 'Supprimer'}</button></div></div>`).join('')
+          : `<p class="muted" style="font-size:14px;margin:8px 0 0">${inh.length ? 'Aucun prix propre à ce modèle : la cliente voit les mèches de la prestation (' + inh.map(t => esc(t.l) + ' : ' + (t.p == null ? 'à confirmer' : eur(c2e(t.p)))).join(', ') + ').' : 'Aucune mèche proposée pour ce modèle pour l’instant.'}</p>`}
+        <p class="fl" style="margin:16px 0 0;font-size:16px"><b>Ajouter des mèches à ce modèle</b></p>
+        <label class="fl" for="la-hnl-${v.id}">1. Matière</label><input id="la-hnl-${v.id}" type="text" maxlength="60" placeholder="Ex. : Synthétiques, Naturelles…">
+        <div class="chips" style="font-size:13px;margin-top:6px">${HAIR_EX.map(([l, u]) => `<button class="chip" data-act="la_hairex" data-v="${v.id}" data-l="${l}" data-u="${u}">${l}</button>`).join('')}</div>
+        <label class="fl" for="la-hnt-${v.id}">2. Texture ou genre de boucles <span class="muted">(facultatif)</span></label><input id="la-hnt-${v.id}" type="text" maxlength="60" placeholder="Ex. : Deep wave, Lisse, Boucles bohèmes…">
+        <div class="chips" style="font-size:13px;margin-top:6px">${HAIR_TX.map(l => `<button class="chip" data-act="la_hairtx" data-v="${v.id}" data-l="${l}">${l}</button>`).join('')}</div>
+        <p class="hint">Chaque modèle a ses propres mèches. Exemple pour des bohemian braids : « Synthétiques · Boucles bohèmes » à un prix, « Naturelles · Deep wave » à un autre. Ajoutez une ligne par choix que vous proposez.</p>
+        <p class="fl" style="margin:10px 0 0">3. Prix</p>
+        <div class="row" style="gap:8px;justify-content:flex-start;align-items:flex-end;flex-wrap:wrap;margin-top:8px"><div><label class="fl" for="la-hnp-${v.id}" style="margin-top:0">Montant</label><div class="fwrap" style="width:110px"><input id="la-hnp-${v.id}" type="number" min="0" step="any" inputmode="decimal" placeholder="Ex. : 15" style="width:100%;padding-right:26px"><span class="sfx">€</span></div></div>
+          <div style="flex:1 1 170px"><label class="fl" for="la-hnu-${v.id}" style="margin-top:0">Ce prix, c’est…</label><select id="la-hnu-${v.id}" class="sel" style="max-width:100%"><option value="">un prix fixe, peu importe le nombre de paquets</option><option value="paquet">le prix d’un seul paquet</option><option value="bundle">le prix d’un seul bundle</option></select></div></div>
+        <p class="hint"><b>Prix fixe</b> : vous écrivez 15 €, la cliente paie 15 € de mèches, que vous utilisiez 3 ou 6 paquets. <b>Prix d’un seul paquet</b> : vous écrivez 6 €, la cliente indique 5 paquets, elle paie 6 × 5 = 30 € de mèches.</p>
+        <label class="fl" for="la-hng-${v.id}">Nombre conseillé pour ce modèle <span class="muted">(seulement si c’est le prix d’un seul paquet ou bundle)</span></label><input id="la-hng-${v.id}" type="number" min="1" max="40" inputmode="numeric" placeholder="Ex. : 5" style="max-width:140px">
+        <p class="hint">La cliente voit ce nombre déjà rempli : elle ne devine plus. Le site lui conseille aussi de prendre 1 paquet en plus par sécurité, car vous n’avez pas de réserve dans toutes les couleurs. La couleur ou le numéro des mèches lui est toujours demandé.</p>
+        <label class="fl" for="la-hns-${v.id}">4. Pour quels modèles ?</label><select id="la-hns-${v.id}" class="sel" style="max-width:100%"><option value="one">ce modèle seulement</option>${fam > 1 ? `<option value="group">les ${fam} modèles de la famille « ${esc(v.group || 'Sans famille')} »</option>` : ''}<option value="service">tous les modèles de « ${esc(svOf(v).name || '')} »</option></select>
+        <button class="btn small" style="margin-top:10px" data-act="la_hairadd" data-v="${v.id}">Ajouter ces mèches</button></details>`; };
     const vrow = v => `<div class="arow2"><div class="row" style="align-items:flex-start"><b style="min-width:0">${esc(v.label)}</b>${v.hidden ? '<span class="badge">Masqué</span>' : ''}</div>
         <small class="muted">${esc(svOf(v).name || '')}${v.group ? ' › ' + esc(v.group) : ''} · ${v.price == null ? 'sur devis' : eur(c2e(v.price))}${v.duration ? ' · ' + dur(v.duration) : ' · durée à définir'}</small>
         <p style="margin:6px 0 0;font-size:13px">${payInfo(v)}</p>
@@ -2026,6 +2144,7 @@ function liveAdmin() {
         <label class="fl" for="la-vl-${v.id}" style="margin-top:0">Longueur comprise dans le prix</label><select id="la-vl-${v.id}" class="sel">${lenOpts(v.refLen)}</select>
         <div style="margin-top:12px;display:flex;gap:12px;align-items:center;flex-wrap:wrap">${v.photo ? `<img src="${v.photo}" alt="" style="width:64px;height:64px;object-fit:cover;border-radius:12px;border:1.5px solid var(--ink)">` : '<span class="muted" style="font-size:13px">Pas de photo d’exemple</span>'}
           <input id="la-vf-${v.id}" type="file" accept="image/*" style="max-width:190px;font-size:13px"><button class="btn small ghost" data-act="la_vphoto" data-id="${v.id}">${v.photo ? 'Changer la photo' : 'Ajouter la photo'}</button>${v.photo ? `<button class="btn small ghost" data-act="la_vphoto_rm" data-id="${v.id}">Retirer</button>` : ''}</div>
+        ${hairForm(v)}
         <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:12px;justify-content:flex-start"><button class="btn small" data-act="la_variant" data-id="${v.id}">Enregistrer</button>
         <button class="btn small ghost" data-act="la_vvis" data-id="${v.id}" data-v="${v.hidden ? 1 : 0}">${v.hidden ? 'Afficher' : 'Masquer'}</button>
         <button class="btn small ghost" data-act="la_vdel" data-id="${v.id}">${S.delArm === 'lv:' + v.id ? 'Confirmer la suppression' : 'Supprimer'}</button></div></div>`;
@@ -2081,8 +2200,10 @@ function liveAdmin() {
       <label class="fl" for="la-rc">Commentaire</label><textarea id="la-rc" rows="3" maxlength="600"></textarea>
       <button class="btn" style="margin-top:12px" data-act="la_radd">Publier cet avis</button></div>
       ${R.length ? R.map(r => `<div class="card"><div class="row"><b>${esc(r.author)}</b><span class="badge ${r.status === 'published' ? 'ok' : ''}">${ST[r.status] || r.status}</span></div><span class="stars" aria-label="${r.rating} sur 5">${'★'.repeat(r.rating)}${'☆'.repeat(5 - r.rating)}</span><p style="margin:6px 0 10px">${esc(r.comment)}</p>
-        <input id="la-rr-${r.id}" type="text" maxlength="400" placeholder="Votre réponse publique (facultatif)" value="${esc(r.admin_reply || '')}">
-        <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px;justify-content:flex-start">${r.status !== 'published' ? `<button class="btn small" data-act="la_rstatus" data-id="${r.id}" data-s="published">Publier</button>` : `<button class="btn small ghost" data-act="la_rstatus" data-id="${r.id}" data-s="hidden">Masquer</button>`}<button class="btn small ghost" data-act="la_rreply" data-id="${r.id}">Enregistrer la réponse</button><button class="btn small ghost" data-act="la_rdel" data-id="${r.id}">${S.delArm === 'lr:' + r.id ? 'Confirmer la suppression' : 'Supprimer'}</button></div></div>`).join('') : '<p class="muted">Aucun avis pour l’instant.</p>'}`; }
+        <p class="muted" style="margin:0 0 10px;font-size:14px">♥ ${r.likes || 0} j’aime${r.liked ? ' · dont le vôtre' : ''}</p>
+        ${(r.replies || []).map(x => `<div style="margin:0 0 10px;padding-left:12px;border-left:2px solid var(--ink);font-size:14px"><b>${esc(x.author)}</b> · ${esc(x.comment)} ${x.status === 'pending' ? '<span class="badge">À valider</span>' : ''}<div class="row" style="justify-content:flex-start;gap:8px;margin-top:6px">${x.status === 'pending' ? `<button class="btn small" style="font-size:12px;padding:4px 12px" data-act="la_rpub" data-id="${x.id}">Publier</button>` : ''}<button class="btn small ghost" style="font-size:12px;padding:4px 12px" data-act="la_rpdel" data-id="${x.id}">${S.delArm === 'lp:' + x.id ? 'Confirmer' : 'Supprimer'}</button></div></div>`).join('')}
+        <label class="fl" for="la-rr-${r.id}">Votre réponse</label><input id="la-rr-${r.id}" type="text" maxlength="400" placeholder="Votre réponse publique (facultatif)" value="${esc(r.admin_reply || '')}">
+        <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px;justify-content:flex-start"><button class="btn small ${r.liked ? '' : 'ghost'}" data-act="la_rlike" data-id="${r.id}" data-on="${r.liked ? 0 : 1}">${r.liked ? '♥ Aimé' : '♡ Aimer'}</button>${r.status !== 'published' ? `<button class="btn small" data-act="la_rstatus" data-id="${r.id}" data-s="published">Publier</button>` : `<button class="btn small ghost" data-act="la_rstatus" data-id="${r.id}" data-s="hidden">Masquer</button>`}<button class="btn small ghost" data-act="la_rreply" data-id="${r.id}">Enregistrer la réponse</button><button class="btn small ghost" data-act="la_rdel" data-id="${r.id}">${S.delArm === 'lr:' + r.id ? 'Confirmer la suppression' : 'Supprimer'}</button></div></div>`).join('') : '<p class="muted">Aucun avis pour l’instant.</p>'}`; }
   return `<h2>Administration</h2>${pushCard()}<div class="row" style="gap:8px;margin-bottom:6px"><button class="btn ghost small" style="flex:1" data-act="pvstart">Prévisualiser comme cliente</button><button class="btn ghost small" data-act="la_refresh" aria-label="Actualiser">↻</button><button class="btn ghost small" data-act="la_logout">Déconnexion</button></div>
   <div class="seg" role="tablist" aria-label="Sections" style="flex-wrap:wrap;border-radius:24px">${tabs.map(([k, l]) => `<button role="tab" aria-selected="${LIVE.tab === k}" aria-current="${LIVE.tab === k}" data-act="la_tab" data-k="${k}" style="flex:1 1 30%">${l}</button>`).join('')}</div>${body}`;
 }
@@ -2097,8 +2218,10 @@ Object.assign(ACT, {
     (async () => { try { const r = await fetch(API('admin'), { method: 'POST', headers: hdrs(), body: JSON.stringify({ action: 'close', id, message }) }); const j = await r.json();
       S.toast = !r.ok ? (j.error || 'Erreur') : j.already ? 'Cette demande était déjà refusée : aucun nouvel e-mail envoyé' : j.notified ? `Demande refusée · e-mail envoyé à ${j.email}` : `Demande refusée, mais l’e-mail n’a pas pu partir${j.mailError ? ' (' + j.mailError + ')' : ''}. Prévenez la cliente par message.`; }
       catch (e) { S.toast = 'Connexion impossible'; } await liveAdminLoad(); })(); return 'stop'; },
-  la_cancel(el) { const r = el.dataset.r, rf = r === '1', k = 'la' + r + ':' + el.dataset.id; if (S.delArm !== k) { S.delArm = k; return 'keep'; } S.delArm = ''; liveAdminPost({ action: 'cancel', id: el.dataset.id, refund: rf, noShow: r === '2' }, rf ? 'Rendez-vous annulé, acompte remboursé, cliente prévenue' : r === '2' ? 'Absence enregistrée, acompte conservé' : 'Rendez-vous annulé sans remboursement, cliente prévenue'); return 'stop'; },
-  la_complete(el) { liveAdminPost({ action: 'complete', id: el.dataset.id }, 'Rendez-vous terminé · codes promo envoyés si la cliente y a droit'); return 'stop'; },
+  la_cancel(el) { const r = el.dataset.r, rf = r === '1', k = 'la' + r + ':' + el.dataset.id; if (S.delArm !== k) { S.delArm = k; return 'keep'; } S.delArm = ''; liveAdminPost({ action: 'cancel', id: el.dataset.id, refund: rf, noShow: r === '2' }, rf ? 'Rendez-vous annulé, acompte remboursé, cliente prévenue' : r === '2' ? 'Absence enregistrée, acompte conservé' : el.closest('.card') && /Noté par vous/.test(el.closest('.card').textContent) ? 'Rendez-vous annulé' : 'Rendez-vous annulé sans remboursement, cliente prévenue'); return 'stop'; },
+  la_complete(el) { el.disabled = true; (async () => { try { const r = await fetch(API('admin'), { method: 'POST', headers: hdrs(), body: JSON.stringify({ action: 'complete', id: el.dataset.id }) }); const j = await r.json(); const KC = { loyalty: 'code fidélité', referral_gift: 'code à offrir', referral_thanks: 'code merci à la marraine' }, cs = (j.codes || []).map(c => KC[c.kind] || 'code').join(', ');
+      S.toast = !r.ok ? (j.error || 'Erreur') : j.noEmail ? 'Rendez-vous terminé' : j.already ? 'Ce rendez-vous était déjà terminé : aucun nouvel e-mail envoyé' : j.thanked ? `Terminé · e-mail de remerciement envoyé${cs ? ' · ' + cs + ' envoyé' : ''}` : 'Terminé, mais l’e-mail de remerciement n’a pas pu partir. Remerciez la cliente par message.'; }
+      catch (e) { S.toast = 'Connexion impossible'; } await liveAdminLoad(); })(); return 'stop'; },
   la_variant(el) { const id = el.dataset.id, nm = val('la-vn-' + id).trim();
     (async () => { const cur = ((LIVE.data || {}).variants || []).find(x => x.id === id) || {};
       const gp = val('la-vg-' + id).trim(), sv = val('la-vsv-' + id) || cur.serviceId;
@@ -2166,9 +2289,30 @@ Object.assign(ACT, {
   la_calnav(el) { loadCal(ymShift(LIVE.cal.ym, +el.dataset.k)); return 'stop'; },
   la_calrefresh() { loadCal(LIVE.cal.ym); return 'stop'; },
   la_calday(el) { LIVE.cal.sel = LIVE.cal.sel === el.dataset.d ? null : el.dataset.d; return 'keep'; },
-  la_calblock(el) { liveAdminPost({ action: 'timeoff', date: el.dataset.d }, 'Journée bloquée'); return 'stop'; },
-  la_calunblock(el) { liveAdminPost({ action: 'timeoff_remove', date: el.dataset.d }, 'Journée débloquée'); return 'stop'; },
+  la_calblock(el) { const c = LIVE.cal || {}, m = c.mode || 'all', R = { all: ['00:00', '24:00'], am: ['00:00', '13:00'], pm: ['13:00', '24:00'], custom: [val('la-of'), val('la-ot')] }[m];
+    if (!R[0] || !R[1]) { flash('Indiquez les deux heures'); return 'stop'; } if (R[1] <= R[0]) { flash('L’heure de fin doit être après l’heure de début'); return 'stop'; }
+    const why = val('la-om').trim(); if (LIVE.cal) LIVE.cal.om = '';
+    liveAdminPost({ action: 'timeoff', date: el.dataset.d, from: R[0], to: R[1], reason: why }, (m === 'all' ? 'Journée bloquée' : 'Plage bloquée') + (why ? ' · motif noté' : '')); return 'stop'; },
+  la_calunblock(el) { liveAdminPost(el.dataset.id ? { action: 'timeoff_remove', id: el.dataset.id } : { action: 'timeoff_remove', date: el.dataset.d }, el.dataset.id ? 'Blocage retiré' : 'Journée débloquée'); return 'stop'; },
   la_calsave() { saveStory(); return 'stop'; },
+  la_hairex(el) { const v = el.dataset.v, a = document.getElementById('la-hnl-' + v), u = document.getElementById('la-hnu-' + v); if (a) a.value = el.dataset.l; LIVE.hairOpen = v; return 'stop'; },
+  la_hairtx(el) { const a = document.getElementById('la-hnt-' + el.dataset.v); if (a) a.value = el.dataset.l; LIVE.hairOpen = el.dataset.v; return 'stop'; },
+  la_hairadd(el) { const v = el.dataset.v, label = val('la-hnl-' + v).trim(), price = val('la-hnp-' + v), sc = val('la-hns-' + v) || 'one'; LIVE.hairOpen = v;
+    if (!label) { flash('Indiquez la matière des mèches'); return 'stop'; }
+    liveAdminPost({ action: 'hair_add', variantId: v, label, texture: val('la-hnt-' + v).trim(), price, unit: val('la-hnu-' + v), suggested: val('la-hng-' + v), scope: sc }, sc === 'one' ? 'Mèches ajoutées à ce modèle' : 'Mèches ajoutées aux modèles choisis'); return 'stop'; },
+  la_hairsave(el) { LIVE.hairOpen = el.dataset.v; const l = val('la-hl-' + el.dataset.id).trim(); if (!l) { flash('Indiquez le type de mèches'); return 'stop'; } liveAdminPost({ action: 'hair_save', id: el.dataset.id, label: l, price: val('la-hp-' + el.dataset.id), suggested: val('la-hs-' + el.dataset.id), texture: val('la-ht-' + el.dataset.id) }, 'Mèches enregistrées'); return 'stop'; },
+  la_hairdel(el) { LIVE.hairOpen = el.dataset.v; const k = 'lh:' + el.dataset.id; if (S.delArm !== k) { S.delArm = k; return 'keep'; } S.delArm = ''; liveAdminPost({ action: 'hair_delete', id: el.dataset.id }, 'Mèches retirées de ce modèle'); return 'stop'; },
+  la_manopen(el) { LIVE.man = LIVE.man && !el.dataset.d ? null : { date: el.dataset.d || '' }; if (el.dataset.d) { LIVE.tab = 'plan'; LIVE.planSeg = 'next'; } return 'keep'; },
+  la_manclose() { LIVE.man = null; return 'keep'; },
+  la_extra(el) { const id = el.dataset.id, label = val('la-xl-' + id).trim(), amount = val('la-xa-' + id); LIVE.exOpen = id; if (!label) { flash('Indiquez ce que vous ajoutez'); return 'stop'; } if (!(+amount > 0)) { flash('Indiquez le montant'); return 'stop'; } LIVE.exOpen = null; liveAdminPost({ action: 'extra', id, label, amount }, 'Supplément ajouté au reste à régler'); return 'stop'; },
+  la_mansave(el) { const f = { name: val('la-mn').trim(), phone: val('la-mp').trim(), email: val('la-me').trim(), variantId: val('la-mv'), date: val('la-md'), time: val('la-mt'), end: val('la-mte'), price: val('la-mpr'), note: val('la-mno').trim() };
+    LIVE.man = { ...f, err: '' };
+    const e = !f.name ? 'Indiquez le nom de la personne.' : !f.variantId ? 'Choisissez la coiffure.' : !f.date ? 'Choisissez le jour.' : !f.time ? 'Indiquez l’heure de début.' : f.end && f.end <= f.time ? 'L’heure de fin doit être après l’heure de début.' : '';
+    if (e) { LIVE.man.err = e; return 'keep'; }
+    el.disabled = true; (async () => { let ok = false; try { const r = await fetch(API('admin'), { method: 'POST', headers: hdrs(), body: JSON.stringify({ action: 'manual_booking', ...f }) }); const j = await r.json(); ok = r.ok;
+        if (r.ok) { LIVE.man = null; LIVE.planSeg = new Date(f.date + 'T' + f.time).getTime() < Date.now() ? 'todo' : 'next'; S.toast = 'Rendez-vous noté · ' + (j.when || ''); } else LIVE.man.err = j.error || 'Enregistrement impossible.'; }
+      catch (x) { LIVE.man.err = 'Connexion impossible.'; }
+      if (ok) { await liveAdminLoad(); if (LIVE.cal) loadCal(LIVE.cal.ym); } else render(); })(); return 'stop'; },
   la_timeoff() { const d = val('la-off'); if (!d) { S.toast = 'Choisissez un jour'; return 'keep'; } liveAdminPost({ action: 'timeoff', date: d }, 'Journée bloquée'); return 'stop'; },
 });
 
@@ -2195,6 +2339,7 @@ document.addEventListener('input',e=>{
   if(a==='addr'){S.b.addr=t.value;updateNext();return}
   if(a==='lenother'){S.b.lengthOther=t.value;const pos=t.selectionStart;render();refocus('lo',pos)}
   if(a==='bundles'){S.b.bundles=t.value;updateNext()}
+  if(a==='hcolor'){S.b.hairColor=t.value;updateNext();return}
   if(a==='gqty'){const m=S.b.sel[t.dataset.g]||(S.b.sel[t.dataset.g]={});m[t.dataset.id]=Math.max(0,Math.round(+t.value||0));updateNext()}
 });
 document.addEventListener('change',async e=>{

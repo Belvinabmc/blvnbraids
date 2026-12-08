@@ -11,6 +11,6 @@ exports.handler = async ev => {
       if (sess.payment_status === 'paid') b = (await L.confirmBooking(b.id, sess)) || b;
     }
     const sn = b.snapshot || {};
-    return L.json(200, { status: b.status, refunded: !!(((b.snapshot || {}).cancel || {}).refunded), label: sn.label, when: L.fmtWhen(new Date(b.starts_at)), deposit: b.deposit_cents, total: b.total_cents, balance: b.balance_cents, email: b.contact_email, duration: b.duration_min });
+    return L.json(200, { status: b.status, refunded: !!(((b.snapshot || {}).cancel || {}).refunded), label: sn.label, when: L.fmtWhen(new Date(b.starts_at)), deposit: b.deposit_cents, total: b.total_cents, balance: b.balance_cents, email: b.contact_email, duration: b.duration_min, summary: (sn.summary || []).slice(0, 30), lines: (sn.lines || []).filter(x => x && x[1] != null).slice(0, 30) });
   } catch (e) { console.error(e); return L.bad('Vérification impossible', 500); }
 };

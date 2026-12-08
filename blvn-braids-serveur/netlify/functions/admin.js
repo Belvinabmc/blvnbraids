@@ -1,5 +1,6 @@
 /* Administration : protégée par un mot de passe (ADMIN_TOKEN). Lecture des rendez-vous et des demandes, réponses, annulations, horaires, durées. */
 const L = require('./_lib');
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 exports.handler = async ev => {
   /* Protection contre les essais de mot de passe en série : 10 erreurs en 15 min depuis la même connexion = blocage temporaire */
   const ip = L.clientIp(ev);
@@ -15,7 +16,7 @@ exports.handler = async ev => {
       if (qm) { try { return L.json(200, await L.monthCalendar(qm, await L.settings(), null, true)); } catch (e) { if (/Mois/.test(e.message)) return L.bad('Mois invalide'); throw e; } }
       await L.reconcile().catch(e => console.error(e));   // un paiement réussi est toujours confirmé, même si Stripe n’a pas pu nous prévenir
       const set0 = await L.settings();
-      const [bk, rq, wh, cat, gal, rev, promos, fbk] = await Promise.all([
+      const [bk, rq, wh, cat, gal, rev, promos, fbk, likes, replies] = await Promise.all([
         L.q("SELECT id, variant_id, status, hold_expires_at, starts_at, ends_at, duration_min, at_home, intervention_address, contact_email, contact_phone, client_name, client_note, total_cents, deposit_cents, balance_cents, snapshot, created_at FROM bookings WHERE starts_at > now() - interval '180 days' AND (status IN ('held','confirmed','completed','cancelled') OR (status='expired' AND snapshot->>'abandoned' = 'true' AND created_at > now() - interval '30 days')) ORDER BY starts_at LIMIT 600"),
         L.q("SELECT id, status, client_name, contact_email, contact_phone, description, answers, ai_suggestion, desired_location, desired_starts_at, admin_price_cents, admin_duration_min, admin_message, answered_at, created_at FROM requests WHERE created_at > now() - interval '60 days' ORDER BY created_at DESC"),
         L.q('SELECT weekday, starts_at, ends_at FROM working_hours ORDER BY weekday, starts_at'),
@@ -23,9 +24,11 @@ exports.handler = async ev => {
         L.q('SELECT id, title, category, description, created_at FROM site_gallery ORDER BY sort_order, created_at DESC'),
         L.q('SELECT id, author, rating, comment, admin_reply, status, source, created_at FROM site_reviews ORDER BY created_at DESC'),
         L.q('SELECT code, kind, owner_email, owner_name, amount_cents, created_at, expires_at, used_at FROM promo_codes ORDER BY created_at DESC LIMIT 150'),
-        L.q('SELECT key, rating, issues, comment, stage, created_at FROM site_feedback ORDER BY created_at DESC LIMIT 300'),
+        L.q('SELECT key, rating, issues, resolved, comment, stage, created_at FROM site_feedback ORDER BY created_at DESC LIMIT 300'),
+        L.q("SELECT review_id, count(*)::int AS n, bool_or(voter = 'admin') AS mine FROM site_review_likes GROUP BY review_id"),
+        L.q('SELECT id, review_id, author, comment, status, created_at FROM site_review_replies ORDER BY created_at'),
       ]);
-      return L.json(200, { bookings: bk.rows.map(b => ({ ...b, when: L.fmtWhen(new Date(b.starts_at)) })), requests: rq.rows.map(r => ({ ...r, when: r.desired_starts_at ? L.fmtWhen(new Date(r.desired_starts_at)) : null })), hours: wh.rows, gallery: gal.rows, reviews: rev.rows, promos: promos.rows, feedback: fbk.rows, ical: L.icalUrl(), reminder: set0.adminReminder, notice: set0.margins.min_notice_hours, services: cat.services.map(s => ({ id: s.id, name: s.name, cat: s.cat, visible: s.visible, sizeSupp: s.sizeSupp, lengthSupp: s.lengthSupp, groups: (s.groups || []).map(g => ({ id: g.id, l: g.l, kind: g.kind, price: g.price, unit: g.unit, hidden: g.hidden, items: (g.items || []).map(o => ({ id: o.id, l: o.l, p: o.p, d: o.d, unit: o.unit, hidden: o.hidden })) })) })), categories: cat.categories, variants: cat.services.flatMap(s => s.variants.map(v => ({ id: v.id, serviceId: s.id, service: s.name, group: v.g, label: v.l, price: v.p, duration: v.d, refSize: v.refSize, refLen: v.refLen, askSize: v.askSize, askLen: v.askLen, hidden: v.hidden, photo: v.photo }))) });
+      return L.json(200, { bookings: bk.rows.map(b => ({ ...b, when: L.fmtWhen(new Date(b.starts_at)) })), requests: rq.rows.map(r => ({ ...r, when: r.desired_starts_at ? L.fmtWhen(new Date(r.desired_starts_at)) : null })), hours: wh.rows, gallery: gal.rows, reviews: rev.rows.map(r => { const k = likes.rows.find(x => x.review_id === r.id) || {}; return { ...r, likes: k.n || 0, liked: !!k.mine, replies: replies.rows.filter(x => x.review_id === r.id) }; }), promos: promos.rows, feedback: fbk.rows, ical: L.icalUrl(), reminder: set0.adminReminder, notice: set0.margins.min_notice_hours, services: cat.services.map(s => ({ id: s.id, name: s.name, cat: s.cat, visible: s.visible, hair: s.hair, sizeSupp: s.sizeSupp, lengthSupp: s.lengthSupp, groups: (s.groups || []).map(g => ({ id: g.id, l: g.l, kind: g.kind, price: g.price, unit: g.unit, hidden: g.hidden, items: (g.items || []).map(o => ({ id: o.id, l: o.l, p: o.p, d: o.d, unit: o.unit, hidden: o.hidden })) })) })), categories: cat.categories, variants: cat.services.flatMap(s => s.variants.map(v => ({ id: v.id, serviceId: s.id, service: s.name, group: v.g, label: v.l, price: v.p, duration: v.d, refSize: v.refSize, refLen: v.refLen, askSize: v.askSize, askLen: v.askLen, hidden: v.hidden, photo: v.photo, hair: v.hair ? v.hair.types : [] }))) });
     }
     const b = JSON.parse(ev.body || '{}');
     if (b.action === 'cancel') {
@@ -36,8 +39,11 @@ exports.handler = async ev => {
     }
     if (b.action === 'complete') {
       const r = await L.q("UPDATE bookings SET status='completed' WHERE id=$1 AND status='confirmed' RETURNING *", [b.id]);
-      let codes = []; if (r.rows[0]) codes = await L.issueCodesOnComplete(r.rows[0]).catch(e => { console.error(e); return []; });
-      return L.json(200, { ok: true, codes });
+      const bk = r.rows[0]; if (!bk) return L.json(200, { ok: true, already: true, codes: [] });   // déjà terminé : aucun e-mail renvoyé
+      const codes = await L.issueCodesOnComplete(bk).catch(e => { console.error(e); return []; });
+      const thanked = await L.mailThanks(bk, codes).catch(e => { console.error('thanks', e); return false; });   // un e-mail n’empêche pas l’autre : merci à chaque fois, code(s) à part si la cliente y a droit
+      await L.q("UPDATE bookings SET snapshot = COALESCE(snapshot,'{}'::jsonb) || $2::jsonb WHERE id=$1", [bk.id, JSON.stringify({ done: { at: new Date().toISOString(), thanked: !!thanked, noEmail: !bk.contact_email, codes: codes.map(c => c.kind) } })]).catch(e => console.error(e));
+      return L.json(200, { ok: true, thanked: !!thanked, noEmail: !bk.contact_email, email: bk.contact_email, codes });
     }
     if (b.action === 'variant_photo') {
       const img = L.parseImage(b.image); if (!img) return L.bad('Photo invalide ou trop lourde');
@@ -92,6 +98,10 @@ exports.handler = async ev => {
       for (const h of b.hours || []) if (h.weekday >= 1 && h.weekday <= 7 && /^\d\d:\d\d$/.test(h.starts) && /^\d\d:\d\d$/.test(h.ends) && h.ends > h.starts) await L.q('INSERT INTO working_hours (weekday, starts_at, ends_at) VALUES ($1,$2,$3)', [h.weekday, h.starts, h.ends]);
       return L.json(200, { ok: true });
     }
+    if (b.action === 'feedback_resolve') {   // « C’est réglé » : le point disparaît de « Ce qui coince », et revient seulement si une nouvelle cliente le signale
+      const k = String(b.issue || ''); if (!['modele', 'prix', 'date', 'paiement', 'autre'].includes(k)) return L.bad('Point inconnu');
+      await L.q('UPDATE site_feedback SET resolved = resolved || to_jsonb($1::text) WHERE issues ? $1 AND NOT (resolved ? $1)', [k]); return L.json(200, { ok: true });
+    }
     if (b.action === 'feedback_delete') { await L.q('DELETE FROM site_feedback WHERE key=$1', [String(b.key || '')]); return L.json(200, { ok: true }); }
     if (b.action === 'admin_reminder') {   // rappels de la gérante : délai avant chaque rendez-vous et récap du matin
       const lead = Math.round(+b.lead); if (!(lead >= 0 && lead <= 1440)) return L.bad('Délai invalide');
@@ -109,8 +119,88 @@ exports.handler = async ev => {
         await L.stripe('/checkout/sessions/' + cur.checkout_ref + '/expire', {}).catch(() => {}); }
       await L.abandonBooking(cur.id); return L.json(200, { ok: true });
     }
-    if (b.action === 'timeoff_remove') { if (!/^\d{4}-\d{2}-\d{2}$/.test(b.date || '')) return L.bad('Date invalide'); await L.q('DELETE FROM time_off WHERE during && tstzrange($1,$2)', [L.parisDate(b.date, '00:00'), L.parisDate(b.date, '23:59')]); return L.json(200, { ok: true }); }
-    if (b.action === 'timeoff') { await L.q('INSERT INTO time_off (during, reason) VALUES (tstzrange($1,$2), $3)', [L.parisDate(b.date, '00:00'), L.parisDate(b.date, '23:59'), b.reason || null]); return L.json(200, { ok: true }); }
+    if (b.action === 'timeoff_reason') {   // écrire ou corriger le motif d’un blocage
+      if (!UUID.test(b.id || '')) return L.bad('Blocage introuvable');
+      await L.q('UPDATE time_off SET reason=$2 WHERE id=$1', [b.id, String(b.reason || '').trim().slice(0, 120) || null]); return L.json(200, { ok: true });
+    }
+    if (b.action === 'manual_booking') {   // rendez-vous noté par la gérante (proche, prise de rendez-vous en direct) : aucun acompte, aucun paiement
+      const name = String(b.name || '').trim().slice(0, 80); if (!name) return L.bad('Indiquez le nom de la personne');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(b.date || '') || !/^([01]\d|2[0-3]):[0-5]\d$/.test(b.time || '')) return L.bad('Indiquez le jour et l’heure');
+      const email = String(b.email || '').trim().slice(0, 160); if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return L.bad('L’adresse e-mail n’est pas valide');
+      const cat = await L.catalog(); let sv = null, vr = null;
+      for (const s of cat.services) { const v = s.variants.find(x => x.id === b.variantId); if (v) { sv = s; vr = v; } }
+      if (!vr) return L.bad('Choisissez un modèle');
+      const HMx = /^([01]\d|2[0-3]):[0-5]\d$/, hasEnd = HMx.test(b.end || ''), mins = t => +t.slice(0, 2) * 60 + +t.slice(3);
+      if (b.end && !hasEnd) return L.bad('L’heure de fin n’est pas valide');
+      if (hasEnd && mins(b.end) <= mins(b.time)) return L.bad('L’heure de fin doit être après l’heure de début');
+      const duration = hasEnd ? mins(b.end) - mins(b.time) : Math.round(+b.duration || vr.d || 0); if (!(duration >= 15 && duration <= 900)) return L.bad(hasEnd ? 'Le rendez-vous doit durer au moins 15 minutes' : 'Indiquez l’heure de fin : ce modèle n’a pas de durée enregistrée');
+      const total = b.price === '' || b.price == null ? (vr.p || 0) : Math.round(+b.price * 100); if (!(total >= 0 && total <= 500000)) return L.bad('Le prix n’est pas valide');
+      const startsAt = L.parisDate(b.date, b.time); if (isNaN(startsAt)) return L.bad('Date invalide');
+      if (startsAt.getTime() < Date.now() - 30 * 86400000) return L.bad('Cette date est trop ancienne');
+      const set = await L.settings(), buf = hasEnd ? 0 : set.margins.buffer_min, endsAt = new Date(startsAt.getTime() + (duration + buf) * 60000);   // heure de fin saisie : le créneau est occupé exactement de l’heure de début à l’heure de fin
+      const pol = await L.q("SELECT id, kind FROM policy_versions WHERE published_at IS NOT NULL ORDER BY version DESC");
+      const rulesId = (pol.rows.find(r => r.kind === 'rules') || {}).id, cancelId = (pol.rows.find(r => r.kind === 'cancellation') || {}).id;
+      if (!rulesId || !cancelId) return L.bad('Les règles du salon ne sont pas publiées', 500);
+      const note = String(b.note || '').trim().slice(0, 500), label = `${sv.name} · ${vr.l}`, past = startsAt.getTime() + duration * 60000 < Date.now();
+      const snapshot = { label, lines: [[label, total]], summary: [], duration, manual: true, note, adminReminded: past ? true : undefined };
+      try {
+        const r = await L.q(`INSERT INTO bookings (service_id, variant_id, status, starts_at, ends_at, duration_min, travel_buffer_min, at_home, contact_email, contact_phone, client_name, client_note, total_cents, deposit_cents, balance_cents, snapshot, rules_version_id, cancellation_version_id, rules_accepted_at, cancellation_accepted_at, idempotency_key, confirmed_at)
+          VALUES ($1,$2,'confirmed',$3,$4,$5,$6,false,$7,$8,$9,$10,$11,0,$11,$12,$13,$14, now(), now(), 'man:' || gen_random_uuid(), now()) RETURNING id`,
+          [sv.id, vr.id, startsAt, endsAt, duration, buf, email, String(b.phone || '').trim().slice(0, 30), name, note || null, total, JSON.stringify(snapshot), rulesId, cancelId]);
+        return L.json(200, { ok: true, id: r.rows[0].id, when: L.fmtWhen(startsAt) });
+      } catch (e) { if (/bookings_no_overlap/.test(e.message)) return L.bad('Ce créneau chevauche un autre rendez-vous (la marge entre deux rendez-vous compte aussi). Choisissez une autre heure, ou libérez d’abord le créneau.', 409); throw e; }
+    }
+    if (b.action === 'extra') {
+      if (!UUID.test(b.id || '')) return L.bad('Rendez-vous introuvable');
+      const label = String(b.label || '').trim().slice(0, 80); if (!label) return L.bad('Indiquez ce que vous ajoutez (ex. : 2 paquets de mèches en plus)');
+      const amt = Math.round(+b.amount * 100); if (!(amt > 0 && amt <= 100000)) return L.bad('Indiquez le montant à ajouter');
+      const r = await L.q(`UPDATE bookings SET total_cents = total_cents + $2, balance_cents = balance_cents + $2,
+          snapshot = jsonb_set(jsonb_set(COALESCE(snapshot,'{}'::jsonb), '{lines}', COALESCE(snapshot->'lines','[]'::jsonb) || jsonb_build_array(jsonb_build_array($3::text, $2::int))), '{extras}', COALESCE(snapshot->'extras','[]'::jsonb) || jsonb_build_array(jsonb_build_object('label', $4::text, 'amount', $2::int, 'at', now())))
+        WHERE id=$1 AND status IN ('confirmed','completed') RETURNING total_cents, balance_cents`, [b.id, amt, 'Ajouté sur place · ' + label, label]);
+      if (!r.rows[0]) return L.bad('Ce rendez-vous ne peut plus être modifié');
+      return L.json(200, { ok: true, total: r.rows[0].total_cents, balance: r.rows[0].balance_cents });
+    }
+    if (b.action === 'manual_note') {   // corriger la note d’un rendez-vous
+      if (!UUID.test(b.id || '')) return L.bad('Rendez-vous introuvable'); const note = String(b.note || '').trim().slice(0, 500);
+      await L.q("UPDATE bookings SET client_note=$2, snapshot = COALESCE(snapshot,'{}'::jsonb) || jsonb_build_object('note', $2::text) WHERE id=$1", [b.id, note]); return L.json(200, { ok: true });
+    }
+    if (b.action === 'hair_add') {   // mèches fournies : prix propre à un modèle (ou à toute sa famille)
+      const label = String(b.label || '').trim().slice(0, 60); if (!label) return L.bad('Indiquez la matière des mèches');
+      const texture = String(b.texture || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+      const price = b.price === '' || b.price == null ? null : Math.round(+b.price * 100); if (price != null && !(price >= 0 && price <= 200000)) return L.bad('Le prix n’est pas valide');
+      const unit = String(b.unit || '').trim().toLowerCase().slice(0, 20), sug = unit && +b.suggested >= 1 ? Math.min(40, Math.round(+b.suggested)) : null;
+      if (!UUID.test(b.variantId || '')) return L.bad('Modèle introuvable');
+      await L.catalog();   // crée la table au besoin
+      const me = (await L.q('SELECT id, service_id, grp FROM service_variants WHERE id=$1', [b.variantId])).rows[0]; if (!me) return L.bad('Modèle introuvable');
+      const ids = b.scope === 'group' ? (await L.q('SELECT id FROM service_variants WHERE service_id=$1 AND COALESCE(grp, \'\') = COALESCE($2, \'\')', [me.service_id, me.grp])).rows.map(x => x.id) : b.scope === 'service' ? (await L.q('SELECT id FROM service_variants WHERE service_id=$1', [me.service_id])).rows.map(x => x.id) : [me.id];
+      for (const id of ids) {
+        const ex = (await L.q('SELECT id FROM site_variant_hair WHERE variant_id=$1 AND lower(label)=lower($2) AND lower(texture)=lower($3)', [id, label, texture])).rows[0];
+        if (ex) await L.q('UPDATE site_variant_hair SET price_cents=$2, unit_label=$3, suggested=$4 WHERE id=$1', [ex.id, price, unit, sug]);
+        else await L.q('INSERT INTO site_variant_hair (variant_id, label, price_cents, unit_label, suggested, texture, sort_order) VALUES ($1,$2,$3,$4,$5,$6, (SELECT COALESCE(max(sort_order),0)+1 FROM site_variant_hair WHERE variant_id=$1))', [id, label, price, unit, sug, texture]);
+      }
+      return L.json(200, { ok: true, count: ids.length });
+    }
+    if (b.action === 'hair_save') {
+      if (!UUID.test(b.id || '')) return L.bad('Ligne introuvable');
+      const label = String(b.label || '').trim().slice(0, 60); if (!label) return L.bad('Indiquez le type de mèches');
+      const price = b.price === '' || b.price == null ? null : Math.round(+b.price * 100); if (price != null && !(price >= 0 && price <= 200000)) return L.bad('Le prix n’est pas valide');
+      const sug = +b.suggested >= 1 ? Math.min(40, Math.round(+b.suggested)) : null;
+      await L.q("UPDATE site_variant_hair SET label=$2, price_cents=$3, suggested = CASE WHEN unit_label <> '' THEN $4::int ELSE NULL END, texture=$5 WHERE id=$1", [b.id, label, price, sug, String(b.texture || '').replace(/\s+/g, ' ').trim().slice(0, 60)]); return L.json(200, { ok: true });
+    }
+    if (b.action === 'hair_delete') { if (!UUID.test(b.id || '')) return L.bad('Ligne introuvable'); await L.q('DELETE FROM site_variant_hair WHERE id=$1', [b.id]); return L.json(200, { ok: true }); }
+    if (b.action === 'timeoff_remove') {   // retirer un blocage précis (id) ou tous ceux d’un jour
+      if (b.id) { if (!UUID.test(b.id)) return L.bad('Blocage introuvable'); await L.q('DELETE FROM time_off WHERE id=$1', [b.id]); return L.json(200, { ok: true }); }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(b.date || '')) return L.bad('Date invalide'); await L.q('DELETE FROM time_off WHERE during && tstzrange($1,$2)', [L.parisDate(b.date, '00:00'), new Date(L.parisDate(b.date, '23:59').getTime() + 60000)]); return L.json(200, { ok: true });
+    }
+    if (b.action === 'timeoff') {   // bloquer une journée entière, ou seulement d’une heure à une autre
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(b.date || '')) return L.bad('Date invalide');
+      const HM = /^([01]\d|2[0-3]):[0-5]\d$/, from = b.from || '00:00', to = b.to || '24:00';
+      if (!HM.test(from) || !(HM.test(to) || to === '24:00')) return L.bad('Heures invalides');
+      if (to <= from) return L.bad('L’heure de fin doit être après l’heure de début');
+      const a = L.parisDate(b.date, from), z = to === '24:00' ? new Date(L.parisDate(b.date, '23:59').getTime() + 60000) : L.parisDate(b.date, to);
+      if (from === '00:00' && to === '24:00') await L.q('DELETE FROM time_off WHERE during && tstzrange($1,$2)', [a, z]);   // une journée entière remplace les blocages partiels
+      await L.q('INSERT INTO time_off (during, reason) VALUES (tstzrange($1,$2), $3)', [a, z, String(b.reason || '').trim().slice(0, 120) || null]); return L.json(200, { ok: true });
+    }
     /* --- Galerie --- */
     if (b.action === 'gallery_add') {
       const img = L.parseImage(b.image), title = String(b.title || '').trim().slice(0, 80);
@@ -128,7 +218,14 @@ exports.handler = async ev => {
     }
     if (b.action === 'review_status') { if (!['published', 'hidden'].includes(b.status)) return L.bad('Statut invalide'); await L.q('UPDATE site_reviews SET status=$2 WHERE id=$1', [b.id, b.status]); return L.json(200, { ok: true }); }
     if (b.action === 'review_reply') { await L.q('UPDATE site_reviews SET admin_reply=$2 WHERE id=$1', [b.id, String(b.reply || '').trim().slice(0, 400) || null]); return L.json(200, { ok: true }); }
-    if (b.action === 'review_delete') { await L.q('DELETE FROM site_reviews WHERE id=$1', [b.id]); return L.json(200, { ok: true }); }
+    if (b.action === 'review_delete') { await L.q('DELETE FROM site_reviews WHERE id=$1', [b.id]); await L.q('DELETE FROM site_review_likes WHERE review_id=$1', [b.id]); await L.q('DELETE FROM site_review_replies WHERE review_id=$1', [b.id]); return L.json(200, { ok: true }); }
+    if (b.action === 'review_like') {   // le « j’aime » de la gérante, affiché « Aimé par blvn_braids »
+      if (!UUID.test(b.id || '')) return L.bad('Avis introuvable');
+      if (b.on) await L.q("INSERT INTO site_review_likes (review_id, voter) VALUES ($1,'admin') ON CONFLICT DO NOTHING", [b.id]); else await L.q("DELETE FROM site_review_likes WHERE review_id=$1 AND voter='admin'", [b.id]);
+      return L.json(200, { ok: true });
+    }
+    if (b.action === 'reply_status') { if (!UUID.test(b.id || '')) return L.bad('Commentaire introuvable'); await L.q("UPDATE site_review_replies SET status='published' WHERE id=$1", [b.id]); return L.json(200, { ok: true }); }
+    if (b.action === 'reply_delete') { if (!UUID.test(b.id || '')) return L.bad('Commentaire introuvable'); await L.q('DELETE FROM site_review_replies WHERE id=$1', [b.id]); return L.json(200, { ok: true }); }
     /* --- Prestations et modèles : ajout, renommage, masquage, suppression --- */
     const slugify = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'modele';
     const SIZE_OK = ['micro', 'extra_small', 'small', 'medium', 'large', 'extra_large'], LEN_OK = ['bob', 'shoulder', 'upper_back', 'mid_back', 'lower_back', 'waist', 'hips', 'below_hips'];
