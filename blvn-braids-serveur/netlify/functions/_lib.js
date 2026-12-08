@@ -141,7 +141,7 @@ async function availability(ymd, durationMin, set) {
   const [hours, busy, off] = await Promise.all([
     q('SELECT starts_at, ends_at FROM working_hours WHERE weekday=$1 ORDER BY starts_at', [WD]),
     q("SELECT starts_at, ends_at FROM bookings WHERE status IN ('held','confirmed') AND ends_at > $1 AND starts_at < $2", [dayStart, dayEnd]),
-    q('SELECT lower(during) AS a, upper(during) AS b FROM time_off WHERE during && tstzrange($1,$2)', [dayStart, dayEnd]),
+    q('SELECT during FROM time_off WHERE during && tstzrange($1,$2)', [dayStart, dayEnd]),
   ]);
   if (!hours.rows.length) return { slots: [], closed: true };
   const now = Date.now(), minStart = now + m.min_notice_hours * 3600000, maxStart = now + m.max_days_ahead * 86400000;
@@ -154,8 +154,7 @@ async function availability(ymd, durationMin, set) {
       const label = new Intl.DateTimeFormat('fr-FR', { timeZone: TZ, hour: '2-digit', minute: '2-digit' }).format(new Date(t));
       let ok = t >= minStart && t <= maxStart;
       if (ok) ok = !busy.rows.some(b => new Date(b.starts_at).getTime() < end && new Date(b.ends_at).getTime() > t);
-      /* plage bloquée par la gérante (journée entière, matinée ou d’une heure à une autre) : la prestation ne doit pas la toucher */
-      if (ok) ok = !off.rows.some(o => new Date(o.a).getTime() < t + (durationMin || 180) * 60000 && new Date(o.b).getTime() > t);
+      if (ok) ok = !off.rows.length;   // journée bloquée : aucun créneau
       if (t >= minStart) slots.push({ time: label, available: ok });
     }
   }
@@ -175,7 +174,7 @@ async function monthCalendar(ym, set, durationMin = null, detail = false) {
   const [hours, busy, off] = await Promise.all([
     q('SELECT weekday, starts_at, ends_at FROM working_hours ORDER BY starts_at'),
     q("SELECT id, starts_at, ends_at, status, client_name, hold_expires_at, snapshot->>'label' AS label FROM bookings WHERE status IN ('held','confirmed') AND ends_at > $1 AND starts_at < $2 ORDER BY starts_at", [first, last]),
-    q('SELECT id, lower(during) AS a, upper(during) AS b FROM time_off WHERE during && tstzrange($1,$2) ORDER BY lower(during)', [first, last]),
+    q('SELECT lower(during) AS a, upper(during) AS b FROM time_off WHERE during && tstzrange($1,$2)', [first, last]),
   ]);
   const m = set.margins, now = Date.now(), minStart = now + m.min_notice_hours * 3600000, need = durationMin + m.buffer_min;
   const WDS = { Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6, Sun: 7 }, T = x => new Date(x).getTime(), days = [];
@@ -186,20 +185,16 @@ async function monthCalendar(ym, set, durationMin = null, detail = false) {
     const hs = hours.rows.filter(h => h.weekday === WD);
     const todays = busy.rows.filter(b => T(b.starts_at) < de && T(b.ends_at) > ds);
     const booked = todays.filter(b => b.status === 'confirmed').length, held = todays.filter(b => b.status === 'held').length;
-    let status, free = 0, freeLate = 0, outside = 0;
-    const offs = off.rows.filter(o => T(o.a) < de && T(o.b) > ds);   // plages bloquées par la gérante ce jour-là
+    let status, free = 0, freeLate = 0;
     if (de <= now) status = 'past';
     else if (!hs.length) status = 'closed';
+    else if (off.rows.some(o => T(o.a) < de && T(o.b) > ds)) status = 'blocked';
     else {
       for (const h of hs) { const open = parisDate(ymd, h.starts_at.slice(0, 5)).getTime(), close = parisDate(ymd, h.ends_at.slice(0, 5)).getTime();
-        for (let t = open; t + durationMin * 60000 <= close; t += m.slot_step_min * 60000) {
-          if (offs.some(o => T(o.a) < t + durationMin * 60000 && T(o.b) > t)) continue;   // dans une plage bloquée
-          outside++;
-          if (busy.rows.some(b => T(b.starts_at) < t + need * 60000 && T(b.ends_at) > t) || t < now) continue; if (t >= minStart) free++; else freeLate++; } }
-      status = offs.length && !outside ? 'blocked' : free ? 'free' : freeLate ? 'late' : 'full';   // late = il reste de la place, mais le délai minimum de réservation est dépassé
+        for (let t = open; t + durationMin * 60000 <= close; t += m.slot_step_min * 60000) { if (busy.rows.some(b => T(b.starts_at) < t + need * 60000 && T(b.ends_at) > t) || t < now) continue; if (t >= minStart) free++; else freeLate++; } }
+      status = free ? 'free' : freeLate ? 'late' : 'full';   // late = il reste de la place, mais le délai minimum de réservation est dépassé
     }
-    const day = { date: ymd, weekday: WD, status, free, booked, held, partial: status !== 'blocked' && offs.length > 0 };
-    if (detail) day.off = offs.map(o => { const a = Math.max(T(o.a), ds), z = Math.min(T(o.b), de), all = T(o.a) <= ds + 60000 && T(o.b) >= de - 120000; return { id: o.id, all, from: hm(a), to: z >= de - 120000 ? '24:00' : hm(z) }; });
+    const day = { date: ymd, weekday: WD, status, free, booked, held };
     if (detail) day.items = todays.map(b => ({ id: b.id, status: b.status, time: hm(b.starts_at), end: hm(b.ends_at), name: b.client_name || '', label: b.label || '', until: b.status === 'held' && b.hold_expires_at ? hm(b.hold_expires_at) : null }));
     days.push(day);
   }
@@ -240,17 +235,6 @@ async function sendCode(to, name, code, title, intro, kind) {
   await sendMail({ to, subject: title,
     html: layout(title, `<p>Bonjour ${esc(name || '')},</p><p>${intro}</p><p style="margin:20px 0;text-align:center"><span style="display:inline-block;border:2px dashed #1A1A1A;border-radius:14px;padding:14px 26px;font-size:26px;letter-spacing:.12em;font-weight:bold">${esc(code)}</span></p><p>${kind === 'referral_gift' ? 'Votre amie le saisit dans « Code promo », à l’étape « Vos coordonnées », lors de sa première réservation sur <a href="' + ENV.site + '" style="color:#1A1A1A">blvnbraids.com</a>.' : 'Saisissez-le dans « Code promo », à l’étape « Vos coordonnées », lors de votre prochaine réservation sur <a href="' + ENV.site + '" style="color:#1A1A1A">blvnbraids.com</a>, avec cette adresse e-mail.'}</p><p style="font-size:13px;color:#555">${PROMO_RULE} Valable 6 mois.</p><p>Blvn Braids</p>`),
     text: `${intro} Code : ${code}. ${PROMO_RULE} Valable 6 mois.` });
-}
-/* Quand un rendez-vous est marqué terminé : e-mail de remerciement, envoyé à chaque fois (les codes promo partent à part, dans leur propre e-mail) */
-async function mailThanks(b, codes = []) {
-  if (!b.contact_email) return false;
-  const sn = b.snapshot || {}, label = sn.label || 'votre prestation', mine = codes.filter(c => c.kind === 'loyalty' || c.kind === 'referral_gift');
-  const bonus = mine.length ? `<p style="margin:18px 0;padding:14px 16px;border:1.5px dashed #1A1A1A;border-radius:14px"><b>Une petite attention vous attend.</b> Vous recevez à l’instant un autre e-mail avec ${mine.length > 1 ? 'vos codes de réduction' : mine[0].kind === 'loyalty' ? 'votre code fidélité' : 'un code à offrir à une amie'}.</p>` : '';
-  return !!(await sendMail({ to: b.contact_email, subject: 'Merci pour votre confiance · Blvn Braids',
-    html: layout('Merci pour votre confiance', `<p>Bonjour ${esc(b.client_name || '')},</p><p>Votre prestation est terminée. Merci d’avoir choisi Blvn Braids et de nous avoir fait confiance : ce fut un plaisir de vous coiffer.</p>${rowsHtml([['Prestation', label], ['Date', fmtWhen(new Date(b.starts_at))]])}${bonus}
-<p style="margin-top:18px"><b>Votre coiffure vous plaît ?</b></p><p style="margin:6px 0 0">Laissez un avis sur le site, dans l’onglet « Galerie » : cela aide beaucoup, et les prochaines clientes le liront.</p><p style="margin:16px 0"><a href="${ENV.site}" style="display:inline-block;background:#1A1A1A;color:#FAFAFA;text-decoration:none;padding:13px 24px;border-radius:999px;font-weight:bold">Laisser un avis</a></p>
-<p>Vous pouvez aussi partager votre coiffure sur Instagram en identifiant <b>@blvn_braids</b>.</p><p>À très bientôt,<br>Blvn Braids</p>`),
-    text: `Bonjour ${b.client_name || ''}, votre prestation (${label}) est terminée. Merci d’avoir choisi Blvn Braids et de nous avoir fait confiance. Vous pouvez laisser un avis sur ${ENV.site} (onglet Galerie) ou nous identifier sur Instagram : @blvn_braids. À très bientôt !` }));
 }
 /* Quand un rendez-vous est marqué terminé : codes fidélité, parrainage et merci */
 async function issueCodesOnComplete(b) {
@@ -549,13 +533,6 @@ const ensureSite = () => (siteReady ||= q(`
     stage text, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
   CREATE TABLE IF NOT EXISTS push_keys (id integer PRIMARY KEY, public_key text NOT NULL, private_key text NOT NULL);
   CREATE TABLE IF NOT EXISTS push_subs (endpoint text PRIMARY KEY, sub jsonb NOT NULL, label text, created_at timestamptz NOT NULL DEFAULT now());
-  ALTER TABLE site_feedback ADD COLUMN IF NOT EXISTS resolved jsonb NOT NULL DEFAULT '[]'::jsonb;
-  CREATE TABLE IF NOT EXISTS site_review_likes (review_id uuid NOT NULL, voter text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (review_id, voter));
-  CREATE TABLE IF NOT EXISTS site_review_replies (
-    id uuid PRIMARY KEY DEFAULT gen_random_uuid(), review_id uuid NOT NULL, author text NOT NULL, comment text NOT NULL,
-    status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','published')), created_at timestamptz NOT NULL DEFAULT now());
-  CREATE INDEX IF NOT EXISTS site_review_replies_idx ON site_review_replies (review_id, created_at);
-  ALTER TABLE site_review_likes ENABLE ROW LEVEL SECURITY; ALTER TABLE site_review_replies ENABLE ROW LEVEL SECURITY;
   ALTER TABLE site_gallery ENABLE ROW LEVEL SECURITY; ALTER TABLE site_reviews ENABLE ROW LEVEL SECURITY; ALTER TABLE site_variant_photos ENABLE ROW LEVEL SECURITY;
   ALTER TABLE promo_codes ENABLE ROW LEVEL SECURITY; ALTER TABLE push_keys ENABLE ROW LEVEL SECURITY; ALTER TABLE push_subs ENABLE ROW LEVEL SECURITY;
   ALTER TABLE site_feedback ENABLE ROW LEVEL SECURITY; ALTER TABLE rate_hits ENABLE ROW LEVEL SECURITY;
@@ -577,4 +554,4 @@ async function tooMany(bucket, max, minutes, record = true) {
   } catch (e) { console.error('rate', e); return false; }   // en cas de souci technique, on ne bloque pas le site
 }
 
-module.exports = { mailThanks, ENV, q, json, bad, eur, dur, esc, settings, catalog, price, availability, parisDate, fmtWhen, stripe, verifyStripeSignature, sendMail, mailBookingConfirmed, mailRequest, mailReminder, isAdmin, clientIp, tooMany, crypto, layout, rowsHtml, quoteToken, quoteLink, ensureSite, parseImage, monthCalendar, notify, vapid, confirmBooking, abandonBooking, reconcile, sameClientAt, icalToken, icalUrl, icalFeed, adminReminders, sameSecret, checkPromo, promoUsed, promoLabel, issueCodesOnComplete, basePriceOf, cancelBooking, cancelToken, cancelLink, PROMO_MIN, PROMO_RULE };
+module.exports = { ENV, q, json, bad, eur, dur, esc, settings, catalog, price, availability, parisDate, fmtWhen, stripe, verifyStripeSignature, sendMail, mailBookingConfirmed, mailRequest, mailReminder, isAdmin, clientIp, tooMany, crypto, layout, rowsHtml, quoteToken, quoteLink, ensureSite, parseImage, monthCalendar, notify, vapid, confirmBooking, abandonBooking, reconcile, sameClientAt, icalToken, icalUrl, icalFeed, adminReminders, sameSecret, checkPromo, promoUsed, promoLabel, issueCodesOnComplete, basePriceOf, cancelBooking, cancelToken, cancelLink, PROMO_MIN, PROMO_RULE };
