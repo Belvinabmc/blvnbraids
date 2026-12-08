@@ -2,6 +2,7 @@
 const L = require('./_lib');
 exports.handler = async () => {
   try { const ar = await L.adminReminders(await L.settings()); if (ar.before || ar.morning) console.log('rappels gérante', ar); } catch (e) { console.error('rappels gérante', e); }
+  try { if (await L.monthlyReport()) console.log('bilan mensuel envoyé'); } catch (e) { console.error('bilan mensuel', e); }
   try { const rc = await L.reconcile(); if (rc.confirmed || rc.abandoned) console.log('reconcile', rc); } catch (e) { console.error('reconcile', e); }
   try {
     const due = await L.q(`SELECT b.*, r.id AS reminder_id, r.lead_minutes FROM reminders r JOIN bookings b ON b.id = r.booking_id

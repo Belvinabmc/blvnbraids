@@ -1339,7 +1339,7 @@ function afterRender(changed){
    L’onglet n’apparaît que lorsque la gérante est connectée ; sans le mot de passe, le serveur refuse tout. */
 const ADMIN_ENTRY=SITE_MODE&&(/[?&]gestion\b/.test(location.search)||/^\/gestion(\.html)?\/?$/.test(location.pathname));
 try{ localStorage.removeItem('blvn-admin'); }catch(e){}
-const ADMIN_TAB=(location.search.match(/[?&]tab=(todo|plan|cal|models|codes|hours|content|feedback)\b/)||[])[1]||null;
+const ADMIN_TAB=(location.search.match(/[?&]tab=(todo|plan|cal|bilan|models|codes|hours|content|feedback)\b/)||[])[1]||null;
 if(ADMIN_ENTRY){ try{ history.replaceState(null,'',location.pathname); }catch(e){} }
 const ADMIN_OK_FN=()=>!SITE_MODE||ADMIN_ENTRY||GESTION_APP||!!(typeof LIVE!=='undefined'&&LIVE.token);
 const GESTION_APP=SITE_MODE&&/\/gestion(\.html)?\/?$/.test(location.pathname);
@@ -1736,7 +1736,7 @@ async function liveAdminLoad() {
 async function liveAdminPost(body, okMsg) {
   try { const r = await fetch(API('admin'), { method: 'POST', headers: hdrs(), body: JSON.stringify(body) }); const j = await r.json(); S.toast = r.ok ? okMsg : (j.error || 'Erreur'); }
   catch (e) { S.toast = 'Connexion impossible'; }
-  await liveAdminLoad(); loadSite(); loadCatalog(); if (LIVE.cal) loadCal(LIVE.cal.ym);
+  LIVE.stats = null; await liveAdminLoad(); loadSite(); loadCatalog(); if (LIVE.cal) loadCal(LIVE.cal.ym);
 }
 /* ---------- Calendrier des disponibilités (gestion) et image pour les stories ---------- */
 const ymNow = () => { try { const v = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()).slice(0, 7); if (/^\d{4}-\d{2}$/.test(v)) return v; } catch (e) {} const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); };
@@ -1994,6 +1994,37 @@ Object.assign(ACT, {
   la_calreason(el) { if (LIVE.cal) { LIVE.cal.om = val('la-om'); LIVE.cal.editR = LIVE.cal.editR === el.dataset.id ? null : el.dataset.id; } return 'keep'; },
   la_calreason_ok(el) { const r = val('la-or').trim(); if (LIVE.cal) LIVE.cal.editR = null; liveAdminPost({ action: 'timeoff_reason', id: el.dataset.id, reason: r }, r ? 'Motif enregistré' : 'Motif retiré'); return 'stop'; },
 });
+/* ---------- Bilan mensuel : chiffre d’affaires, rendez-vous, collabs, graphiques ---------- */
+async function loadStats() { if (LIVE.statsLoading) return; LIVE.statsLoading = true;
+  try { const r = await fetch(API('admin') + '?stats=1', { headers: hdrs() }); LIVE.stats = r.ok ? await r.json() : { err: 'Bilan indisponible pour le moment.', months: [] }; } catch (e) { LIVE.stats = { err: 'Connexion impossible.', months: [] }; }
+  LIVE.statsLoading = false; render(); }
+function bilanCsv(m) { const q = x => '"' + String(x == null ? '' : x).replace(/"/g, '""') + '"', n = c => (c / 100).toFixed(2).replace('.', ',');
+  return '\ufeff' + [['Date', 'Cliente', 'Coiffure', 'Statut', 'Collab', 'Noté par vous', 'Total (€)', 'Acompte en ligne (€)', 'Reste sur place (€)', 'Acompte conservé (€)'].map(q).join(';')].concat(m.rows.map(r => [r.date, r.name, r.label, r.kind, r.collab ? 'oui' : 'non', r.manual ? 'oui' : 'non', n(r.total), n(r.deposit), n(r.balance), n(r.kept)].map(q).join(';'))).join('\r\n'); }
+function bilanTab() {
+  const st = LIVE.stats; if (!st) { setTimeout(loadStats, 0); return '<p class="muted" role="status">Calcul de votre bilan…</p>'; }
+  if (st.err || !(st.months || []).length) return `<div class="card"><p class="muted" style="margin:0">${esc(st.err || 'Aucune donnée pour l’instant.')}</p></div>`;
+  const M = st.months, ym = M.some(x => x.ym === LIVE.bilanYm) ? LIVE.bilanYm : st.current, i = M.findIndex(x => x.ym === ym), m = M[i], prev = M[i - 1], E = c => eur(c2e(c)), cap = t => t.charAt(0).toUpperCase() + t.slice(1);
+  const diff = prev && prev.revenue ? Math.round((m.revenue - prev.revenue) / prev.revenue * 100) : null, isCur = ym === st.current;
+  const tile = (big, lab, sub) => `<div style="flex:1 1 44%;min-width:0;border:1.5px solid var(--ink);border-radius:18px;padding:14px 14px 12px;background:var(--paper)"><div style="font-size:24px;font-weight:600;line-height:1.1">${big}</div><div style="font-size:14px;margin-top:4px">${lab}</div>${sub ? `<div class="muted" style="font-size:12px;margin-top:2px">${sub}</div>` : ''}</div>`;
+  const line = (k, v, b) => `<div class="sum"><span>${k}</span>${b ? `<b>${v}</b>` : `<span>${v}</span>`}</div>`;
+  const chart = (title, val, fmt) => { const mx = Math.max(1, ...M.map(val));
+    return `<div class="card"><h4>${title}</h4><div role="img" aria-label="${title}, sur 12 mois" style="display:flex;align-items:flex-end;gap:4px;height:170px;margin-top:10px">${M.map(x => { const v = val(x), h = Math.round(v / mx * 120), on = x.ym === ym;
+        return `<button data-act="la_bilanym" data-ym="${x.ym}" aria-pressed="${on}" title="${cap(x.label)} : ${fmt(v)}" style="flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;background:none;border:0;padding:0;font:inherit;color:var(--ink);cursor:pointer"><span style="font-size:10px;line-height:1.1;margin-bottom:3px;${on ? 'font-weight:600' : ''};white-space:nowrap">${v ? fmt(v, true) : ''}</span><span style="display:block;width:100%;height:${Math.max(v ? 4 : 1, h)}px;border-radius:5px 5px 0 0;background:${on ? 'var(--ink)' : 'rgba(26,26,26,.28)'}"></span><span style="font-size:10px;margin-top:4px;${on ? 'font-weight:600' : ''}">${['janv', 'févr', 'mars', 'avr', 'mai', 'juin', 'juil', 'août', 'sept', 'oct', 'nov', 'déc'][+x.ym.slice(5) - 1]}</span></button>`; }).join('')}</div>
+      <p class="hint">Touchez un mois pour voir son détail.</p></div>`; };
+  const csv = 'data:text/csv;charset=utf-8,' + encodeURIComponent(bilanCsv(m));
+  return `<p class="muted">Votre activité mois par mois : ce que vous avez encaissé, vos rendez-vous et vos collabs. Le 1er de chaque mois à 9 h, vous recevez le bilan du mois précédent par notification et par e-mail.</p>
+    <div class="card"><div class="row"><button class="btn small ghost" data-act="la_bilanym" data-ym="${prev ? prev.ym : ''}" ${prev ? '' : 'disabled'} aria-label="Mois précédent">‹</button><b>${cap(m.label)}${isCur ? ' (en cours)' : ''}</b><button class="btn small ghost" data-act="la_bilanym" data-ym="${M[i + 1] ? M[i + 1].ym : ''}" ${M[i + 1] ? '' : 'disabled'} aria-label="Mois suivant">›</button></div></div>
+    <div style="display:flex;flex-wrap:wrap;gap:10px;margin:0 0 14px">${tile(E(m.revenue), 'Chiffre d’affaires', diff == null ? (isCur ? 'jusqu’à aujourd’hui' : '') : `${diff >= 0 ? '+' : ''}${diff} % par rapport à ${prev.label.split(' ')[0]}`)}${tile(m.done, `Rendez-vous terminé${m.done > 1 ? 's' : ''}`, m.done ? `${E(m.avg)} en moyenne` : '')}${tile(m.collabs, `Collab${m.collabs > 1 ? 's' : ''}`, m.collabs ? `${E(m.collabPaid)} encaissés, comptés à part` : 'comptées à part')}${tile(m.newClients + m.backClients, `Cliente${m.newClients + m.backClients > 1 ? 's' : ''}`, `${m.newClients} nouvelle${m.newClients > 1 ? 's' : ''} · ${m.backClients} déjà venue${m.backClients > 1 ? 's' : ''}`)}</div>
+    ${m.toClose ? `<div class="card" style="background:#fdf1e1"><p style="margin:0 0 10px"><b>${m.toClose} rendez-vous passé${m.toClose > 1 ? 's' : ''} pas encore clôturé${m.toClose > 1 ? 's' : ''}</b> (${E(m.toCloseAmount)}). Tant qu’ils ne sont pas marqués « terminés », ils ne comptent pas dans ce bilan.</p><button class="btn small" data-act="la_bilanclose">Les clôturer dans le Planning</button></div>` : ''}
+    <div class="card"><h4>D’où vient l’argent</h4>${line('Acomptes reçus en ligne', E(m.online))}${line('Reste réglé sur place', E(m.onsite))}${line('Chiffre d’affaires des prestations', E(m.revenue), true)}${m.collabs ? line('Collabs (à part)', E(m.collabPaid)) : ''}${m.kept ? line('Acomptes conservés (annulations tardives, absences)', E(m.kept)) : ''}${m.collabs || m.kept ? line('Total encaissé', E(m.cashed), true) : ''}
+      <p class="hint">Les frais Stripe ne sont pas déduits : pour le montant exact reçu sur votre compte, c’est Stripe qui fait foi.</p></div>
+    <div class="card"><h4>Rendez-vous</h4>${line('Terminés', m.done)}${line('Collabs', m.collabs)}${line('Annulés', m.cancelled)}${line('Absences', m.noShow)}${m.upcoming ? line('À venir ce mois-ci', `${m.upcoming} · ${E(m.upcomingAmount)} prévus`) : ''}</div>
+    ${m.top.length ? `<div class="card"><h4>Coiffures les plus demandées</h4>${m.top.map(t => `<div class="sum"><span style="min-width:0">${esc(t.label)}</span><b>${t.n}</b></div>`).join('')}</div>` : ''}
+    ${chart('Chiffre d’affaires par mois', x => x.revenue, (v, short) => short ? Math.round(v / 100) + ' €' : E(v))}
+    ${chart('Rendez-vous terminés par mois', x => x.done, v => String(v))}
+    <div class="card"><h4>Pour votre comptabilité</h4><p class="muted" style="margin:0 0 12px">Le détail de ${m.label}, ligne par ligne, à ouvrir dans Excel ou Google Sheets.</p>${m.rows.length ? `<a class="btn ghost" style="text-decoration:none;display:block;text-align:center" href="${csv}" download="blvn-braids-bilan-${m.ym}.csv">Télécharger le détail de ${m.label}</a>` : '<p class="muted" style="margin:0">Aucun rendez-vous ce mois-là.</p>'}
+      <p class="hint">Ce bilan compte les rendez-vous enregistrés sur le site et marqués « terminés ». Il vous aide à suivre votre activité, mais ne remplace pas vos déclarations officielles.</p></div>`;
+}
 function fbTab(d) {
   const F = d.feedback || [], n = F.length; if (!n) return '<div class="card"><h4>Aucune réponse pour l’instant</h4><p class="muted" style="margin:0">Après chaque réservation, vos clientes voient une question « Réserver, c’était comment ? ». Leurs réponses apparaîtront ici.</p></div>';
   const avg = F.reduce((t, x) => t + x.rating, 0) / n, cnt = r => F.filter(x => x.rating === r).length, easy = Math.round((cnt(4) + cnt(3)) / n * 100);
@@ -2081,7 +2112,7 @@ function liveAdmin() {
   if (!LIVE.data && !LIVE.adminLoading) setTimeout(liveAdminLoad, 0);
   const d = LIVE.data; if (!d) return `<h2>Administration</h2><p class="muted" role="status">${LIVE.adminLoading ? 'Chargement…' : (LIVE.msg || '')}</p>`;
   const todo = d.requests.filter(r => r.status === 'price_or_duration_missing' || r.status === 'to_verify');
-  const tabs = [['todo', 'À traiter' + (todo.length ? ` <span class="badge">${todo.length}</span>` : '')], ['plan', 'Planning' + ((n => n ? ` <span class="badge">${n}</span>` : '')((d.bookings || []).filter(b => b.status === 'confirmed' && new Date(b.starts_at).getTime() < Date.now()).length))], ['cal', 'Calendrier'], ['models', 'Modèles'], ['hours', 'Horaires'], ['codes', 'Codes promo'], ['feedback', 'Satisfaction' + ((d.feedback || []).length ? ` <span class="badge">${d.feedback.length}</span>` : '')], ['content', 'Galerie et avis' + (((n => n ? ` <span class="badge">${n}</span>` : '')((d.reviews || []).reduce((t, r) => t + (r.status === 'pending' ? 1 : 0) + (r.replies || []).filter(x => x.status === 'pending').length, 0))))]];
+  const tabs = [['todo', 'À traiter' + (todo.length ? ` <span class="badge">${todo.length}</span>` : '')], ['plan', 'Planning' + ((n => n ? ` <span class="badge">${n}</span>` : '')((d.bookings || []).filter(b => b.status === 'confirmed' && new Date(b.starts_at).getTime() < Date.now()).length))], ['cal', 'Calendrier'], ['bilan', 'Bilan'], ['models', 'Modèles'], ['hours', 'Horaires'], ['codes', 'Codes promo'], ['feedback', 'Satisfaction' + ((d.feedback || []).length ? ` <span class="badge">${d.feedback.length}</span>` : '')], ['content', 'Galerie et avis' + (((n => n ? ` <span class="badge">${n}</span>` : '')((d.reviews || []).reduce((t, r) => t + (r.status === 'pending' ? 1 : 0) + (r.replies || []).filter(x => x.status === 'pending').length, 0))))]];
   let body = '';
   if (LIVE.tab === 'todo') body = todo.length ? todo.map(r => { const a = r.answers || {}; return `<div class="card"><div class="row" style="align-items:flex-start"><div style="min-width:0"><b>${esc(r.client_name || '')}</b><br><span class="muted">${esc(r.contact_email)} · ${esc(r.contact_phone)}</span></div><span class="badge">À valider</span></div>
       ${a.photo ? `<img class="preview" src="${a.photo}" alt="Photo d’inspiration">` : ''}${r.ai_suggestion && (r.ai_suggestion.style || r.ai_suggestion.label) ? `<p class="muted" style="margin:8px 0 0">Piste de l’IA (visible par vous seulement) : ${esc([r.ai_suggestion.style, r.ai_suggestion.label].filter(Boolean).join(' · '))}</p>` : ''}
@@ -2092,6 +2123,7 @@ function liveAdmin() {
   if (LIVE.tab === 'plan') body = planTab(d);
 
   if (LIVE.tab === 'cal') body = calTab();
+  if (LIVE.tab === 'bilan') body = bilanTab();
   if (LIVE.tab === 'feedback') body = `<p class="muted">Ce que vos clientes pensent de la réservation en ligne. Réponses anonymes, données juste après la réservation.</p>` + fbTab(d);
   if (LIVE.tab === 'codes') { const P = d.promos || [], KT = { loyalty: 'Fidélité', referral_gift: 'À offrir', referral_thanks: 'Merci parrainage' }, now = Date.now();
     const stt = p => p.used_at ? `<span class="badge">Utilisé le ${new Date(p.used_at).toLocaleDateString('fr-FR',{timeZone:'Europe/Paris'})}</span>` : new Date(p.expires_at).getTime() < now ? '<span class="badge">Expiré</span>' : '<span class="badge ok">Actif</span>';
@@ -2309,6 +2341,8 @@ Object.assign(ACT, {
   la_hairdel(el) { LIVE.hairOpen = el.dataset.v; const k = 'lh:' + el.dataset.id; if (S.delArm !== k) { S.delArm = k; return 'keep'; } S.delArm = ''; liveAdminPost({ action: 'hair_delete', id: el.dataset.id }, 'Mèches retirées de ce modèle'); return 'stop'; },
   la_manopen(el) { LIVE.man = LIVE.man && !el.dataset.d ? null : { date: el.dataset.d || '' }; if (el.dataset.d) { LIVE.tab = 'plan'; LIVE.planSeg = 'next'; } return 'keep'; },
   la_manclose() { LIVE.man = null; return 'keep'; },
+  la_bilanym(el) { if (el.dataset.ym) LIVE.bilanYm = el.dataset.ym; return 'keep'; },
+  la_bilanclose() { LIVE.tab = 'plan'; LIVE.planSeg = 'todo'; return 'keep'; },
   la_collabmail(el) { liveAdminPost({ action: 'collab_mail', id: el.dataset.id }, 'Récapitulatif et conditions envoyés par e-mail'); return 'stop'; },
   la_collab(el) { const on = el.dataset.on === '1'; liveAdminPost({ action: 'collab', id: el.dataset.id, on }, on ? 'Rendez-vous marqué comme collab' : 'Mention collab retirée'); return 'stop'; },
   la_extra(el) { const id = el.dataset.id, label = val('la-xl-' + id).trim(), amount = val('la-xa-' + id); LIVE.exOpen = id; if (!label) { flash('Indiquez ce que vous ajoutez'); return 'stop'; } if (!(+amount > 0)) { flash('Indiquez le montant'); return 'stop'; } LIVE.exOpen = null; liveAdminPost({ action: 'extra', id, label, amount }, 'Supplément ajouté au reste à régler'); return 'stop'; },

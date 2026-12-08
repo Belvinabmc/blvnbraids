@@ -451,6 +451,52 @@ async function mailCollab(b) {
 <p>Un empêchement ou une question ? Répondez simplement à cet e-mail, ou écrivez-nous sur Instagram @blvn_braids.</p><p>À très vite,<br>Blvn Braids</p>`),
     text: `Votre rendez-vous collab avec Blvn Braids\n${rows.map(r => r.join(' : ')).join('\n')}\n\nConditions : cheveux impérativement propres (lavés) ; vous acceptez d’être filmé(e) et photographié(e) pendant la prestation ; vous acceptez que ces images soient publiées sur les réseaux de Blvn Braids (@blvn_braids).\nPour accepter : ${collabLink(b.id)}` }));
 }
+/* ---------- Bilan mensuel (chiffre d’affaires, rendez-vous, collabs…) ---------- */
+const parisYM = d => new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(d)).slice(0, 7);
+const ymAdd = (ym, n) => { let [y, m] = ym.split('-').map(Number); m += n; while (m < 1) { m += 12; y--; } while (m > 12) { m -= 12; y++; } return `${y}-${String(m).padStart(2, '0')}`; };
+const ymLabelFr = ym => new Intl.DateTimeFormat('fr-FR', { timeZone: 'UTC', month: 'long', year: 'numeric' }).format(new Date(ym + '-15T12:00:00Z'));
+async function monthlyStats(count = 12) {
+  const now = Date.now(), cur = parisYM(now), from = ymAdd(cur, -(count - 1));
+  const [bk, firsts] = await Promise.all([
+    q(`SELECT id, status, starts_at, total_cents, deposit_cents, balance_cents, lower(contact_email) AS email, client_name, snapshot->>'label' AS label,
+        (snapshot->>'collab') = 'true' AS collab, (snapshot->>'manual') = 'true' AS manual, (snapshot->'cancel'->>'refunded') = 'true' AS refunded, (snapshot->'cancel'->>'noShow') = 'true' AS no_show, checkout_ref IS NOT NULL AS online
+      FROM bookings WHERE status IN ('confirmed','completed','cancelled') AND starts_at >= $1 ORDER BY starts_at`, [parisDate(from + '-01', '00:00')]),
+    q("SELECT lower(contact_email) AS email, min(starts_at) AS first FROM bookings WHERE status='completed' AND contact_email <> '' GROUP BY 1"),
+  ]);
+  const firstOf = Object.fromEntries(firsts.rows.map(r => [r.email, parisYM(r.first)]));
+  const months = []; for (let i = 0; i < count; i++) months.push({ ym: ymAdd(from, i), label: ymLabelFr(ymAdd(from, i)), revenue: 0, done: 0, online: 0, onsite: 0, collabs: 0, collabPaid: 0, cancelled: 0, noShow: 0, kept: 0, toClose: 0, toCloseAmount: 0, upcoming: 0, upcomingAmount: 0, newClients: 0, backClients: 0, top: [], rows: [] });
+  const by = Object.fromEntries(months.map(m => [m.ym, m])), tops = {}, seen = {};
+  for (const b of bk.rows) { const m = by[parisYM(b.starts_at)]; if (!m) continue; const past = new Date(b.starts_at).getTime() < now;
+    let kind;
+    if (b.status === 'completed') { if (b.collab) { kind = 'Collab'; m.collabs++; m.collabPaid += b.total_cents; } else { kind = 'Terminé'; m.done++; m.revenue += b.total_cents; m.online += b.deposit_cents; m.onsite += b.balance_cents; (tops[m.ym] = tops[m.ym] || {})[b.label || 'Autre'] = ((tops[m.ym] || {})[b.label || 'Autre'] || 0) + 1;
+        if (b.email && !(seen[m.ym] = seen[m.ym] || {})[b.email]) { seen[m.ym][b.email] = 1; if (firstOf[b.email] === m.ym) m.newClients++; else m.backClients++; } } }
+    else if (b.status === 'cancelled') { if (b.no_show) { kind = 'Absence'; m.noShow++; } else { kind = 'Annulé'; m.cancelled++; } if (b.online && !b.refunded && b.deposit_cents > 0) m.kept += b.deposit_cents; }
+    else if (past) { kind = 'À clôturer'; m.toClose++; m.toCloseAmount += b.total_cents; } else { kind = 'À venir'; m.upcoming++; m.upcomingAmount += b.total_cents; }
+    m.rows.push({ date: fmtWhen(new Date(b.starts_at)), name: b.client_name || '', label: b.label || '', kind, total: b.total_cents, deposit: b.deposit_cents, balance: b.balance_cents, collab: !!b.collab, manual: !!b.manual, kept: b.status === 'cancelled' && b.online && !b.refunded ? b.deposit_cents : 0 });
+  }
+  months.forEach(m => { m.top = Object.entries(tops[m.ym] || {}).sort((a, z) => z[1] - a[1]).slice(0, 5).map(([label, n]) => ({ label, n })); m.avg = m.done ? Math.round(m.revenue / m.done) : 0; m.cashed = m.revenue + m.collabPaid + m.kept; });
+  return { current: cur, months };
+}
+/* Rappel du bilan : le 1er du mois à partir de 9 h (rattrapé jusqu’au 5 si le 1er a été manqué), une seule fois par mois */
+async function monthlyReport() {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: TZ, day: 'numeric', hour: 'numeric', hour12: false }).formatToParts(new Date()).map(x => [x.type, +x.value]));
+  if (!(p.day <= 5 && (p.day > 1 || p.hour >= 9))) return false;
+  const cur = parisYM(Date.now()), prev = ymAdd(cur, -1);
+  const first = await q(`INSERT INTO public_settings (key, value) VALUES ('bilan_last', $1::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value WHERE public_settings.value IS DISTINCT FROM EXCLUDED.value RETURNING key`, [JSON.stringify(prev)]);
+  if (!first.rows.length) return false;
+  const st = await monthlyStats(13), m = st.months.find(x => x.ym === prev), b = st.months.find(x => x.ym === ymAdd(prev, -1)); if (!m) return false;
+  const diff = b && b.revenue ? Math.round((m.revenue - b.revenue) / b.revenue * 100) : null;
+  await notify(`Votre bilan de ${m.label}`, `${eur(m.revenue)} · ${m.done} rendez-vous terminé${m.done > 1 ? 's' : ''}${m.collabs ? ` · ${m.collabs} collab${m.collabs > 1 ? 's' : ''}` : ''}`, '/gestion?tab=bilan').catch(() => {});
+  if (ENV.adminEmail) await sendMail({ to: ENV.adminEmail, subject: `Votre bilan de ${m.label} · ${eur(m.revenue)}`,
+    html: layout(`Votre bilan de ${m.label}`, `<p style="font-size:30px;margin:0 0 4px"><b>${eur(m.revenue)}</b></p><p style="margin:0 0 18px;color:#555">de chiffre d’affaires${diff == null ? '' : ` · ${diff >= 0 ? '+' : ''}${diff} % par rapport à ${b.label}`}</p>
+${rowsHtml([['Rendez-vous terminés', String(m.done)], ['Montant moyen par rendez-vous', eur(m.avg)], ['Acomptes reçus en ligne', eur(m.online)], ['Reste réglé sur place', eur(m.onsite)], ['Collabs', m.collabs ? `${m.collabs} (${eur(m.collabPaid)} encaissés)` : '0'], ['Annulations', String(m.cancelled)], ['Absences', String(m.noShow)], ['Acomptes conservés', eur(m.kept)], ['Nouvelles clientes', String(m.newClients)], ['Clientes déjà venues', String(m.backClients)]])}
+${m.top.length ? `<p style="margin:18px 0 6px;color:#555">Coiffures les plus demandées</p><ul style="margin:0;padding-left:18px">${m.top.map(t => `<li>${esc(t.label)} · ${t.n}</li>`).join('')}</ul>` : ''}
+${m.toClose ? `<p style="margin:18px 0 0;padding:12px 14px;background:#fdf1e1;border-radius:12px"><b>${m.toClose} rendez-vous de ${m.label} ne ${m.toClose > 1 ? 'sont' : 'est'} pas encore clôturé${m.toClose > 1 ? 's' : ''}</b> (${eur(m.toCloseAmount)}). ${m.toClose > 1 ? 'Marquez-les « terminés » pour qu’ils comptent' : 'Marquez-le « terminé » pour qu’il compte'} dans votre bilan.</p>` : ''}
+<p style="margin:20px 0"><a href="${ENV.site}/gestion?tab=bilan" style="display:inline-block;background:#1A1A1A;color:#FAFAFA;text-decoration:none;padding:13px 24px;border-radius:999px;font-weight:bold">Voir le bilan et les graphiques</a></p>
+<p style="font-size:13px;color:#555">Ce bilan compte les rendez-vous marqués « terminés » sur le site. Les frais Stripe ne sont pas déduits.</p>`),
+    text: `Bilan de ${m.label} : ${eur(m.revenue)} · ${m.done} rendez-vous terminés. Détail : ${ENV.site}/gestion?tab=bilan` }).catch(e => console.error(e));
+  return true;
+}
 /* Collab acceptée : confirmation avec tous les détails, à la personne et à la gérante */
 async function mailCollabAccepted(b) {
   const rows = collabRows(b), when = fmtWhen(new Date(b.starts_at)), day = new Intl.DateTimeFormat('fr-FR', { timeZone: TZ, day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date());
@@ -621,4 +667,4 @@ async function tooMany(bucket, max, minutes, record = true) {
   } catch (e) { console.error('rate', e); return false; }   // en cas de souci technique, on ne bloque pas le site
 }
 
-module.exports = { mailCollabAccepted, collabToken, collabLink, collabRows, COLLAB_TERMS, mailCollab, hairOf, mailThanks, ENV, q, json, bad, eur, dur, esc, settings, catalog, price, availability, parisDate, fmtWhen, stripe, verifyStripeSignature, sendMail, mailBookingConfirmed, mailRequest, mailReminder, isAdmin, clientIp, tooMany, crypto, layout, rowsHtml, quoteToken, quoteLink, ensureSite, parseImage, monthCalendar, notify, vapid, confirmBooking, abandonBooking, reconcile, sameClientAt, icalToken, icalUrl, icalFeed, adminReminders, sameSecret, checkPromo, promoUsed, promoLabel, issueCodesOnComplete, basePriceOf, cancelBooking, cancelToken, cancelLink, PROMO_MIN, PROMO_RULE };
+module.exports = { monthlyStats, monthlyReport, mailCollabAccepted, collabToken, collabLink, collabRows, COLLAB_TERMS, mailCollab, hairOf, mailThanks, ENV, q, json, bad, eur, dur, esc, settings, catalog, price, availability, parisDate, fmtWhen, stripe, verifyStripeSignature, sendMail, mailBookingConfirmed, mailRequest, mailReminder, isAdmin, clientIp, tooMany, crypto, layout, rowsHtml, quoteToken, quoteLink, ensureSite, parseImage, monthCalendar, notify, vapid, confirmBooking, abandonBooking, reconcile, sameClientAt, icalToken, icalUrl, icalFeed, adminReminders, sameSecret, checkPromo, promoUsed, promoLabel, issueCodesOnComplete, basePriceOf, cancelBooking, cancelToken, cancelLink, PROMO_MIN, PROMO_RULE };
