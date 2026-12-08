@@ -182,7 +182,7 @@ async function monthCalendar(ym, set, durationMin = null, detail = false) {
   }
   const [hours, busy, off] = await Promise.all([
     q('SELECT weekday, starts_at, ends_at FROM working_hours ORDER BY starts_at'),
-    q("SELECT id, starts_at, ends_at, status, client_name, hold_expires_at, snapshot->>'label' AS label, (snapshot->>'manual') = 'true' AS manual FROM bookings WHERE status IN ('held','confirmed') AND ends_at > $1 AND starts_at < $2 ORDER BY starts_at", [first, last]),
+    q("SELECT id, starts_at, ends_at, status, client_name, hold_expires_at, snapshot->>'label' AS label, (snapshot->>'manual') = 'true' AS manual, (snapshot->>'collab') = 'true' AS collab FROM bookings WHERE status IN ('held','confirmed') AND ends_at > $1 AND starts_at < $2 ORDER BY starts_at", [first, last]),
     q('SELECT id, lower(during) AS a, upper(during) AS b, reason FROM time_off WHERE during && tstzrange($1,$2) ORDER BY lower(during)', [first, last]),
   ]);
   const m = set.margins, now = Date.now(), minStart = now + m.min_notice_hours * 3600000, need = durationMin + m.buffer_min;
@@ -208,7 +208,7 @@ async function monthCalendar(ym, set, durationMin = null, detail = false) {
     }
     const day = { date: ymd, weekday: WD, status, free, booked, held, partial: status !== 'blocked' && offs.length > 0 };
     if (detail) day.off = offs.map(o => { const a = Math.max(T(o.a), ds), z = Math.min(T(o.b), de), all = T(o.a) <= ds + 60000 && T(o.b) >= de - 120000; return { id: o.id, all, from: hm(a), to: z >= de - 120000 ? '24:00' : hm(z), reason: o.reason || '' }; });
-    if (detail) day.items = todays.map(b => ({ id: b.id, status: b.status, time: hm(b.starts_at), end: hm(b.ends_at), name: b.client_name || '', label: b.label || '', manual: !!b.manual, until: b.status === 'held' && b.hold_expires_at ? hm(b.hold_expires_at) : null }));
+    if (detail) day.items = todays.map(b => ({ id: b.id, status: b.status, time: hm(b.starts_at), end: hm(b.ends_at), name: b.client_name || '', label: b.label || '', manual: !!b.manual, collab: !!b.collab, until: b.status === 'held' && b.hold_expires_at ? hm(b.hold_expires_at) : null }));
     days.push(day);
   }
   return { month: ym, days, notice: m.min_notice_hours, base: durationMin };
@@ -436,6 +436,34 @@ async function icalFeed(set) {
 
 /* ---------- Annulation (par la gérante ou par la cliente) ---------- */
 const cancelToken = id => crypto.createHmac('sha256', process.env.QUOTE_SECRET || ENV.adminToken || 'blvn').update('cancel:' + id).digest('hex').slice(0, 32);
+/* Collab : récapitulatif et conditions envoyés à la personne, qui les accepte depuis son e-mail */
+const collabToken = id => crypto.createHmac('sha256', process.env.QUOTE_SECRET || ENV.adminToken || 'blvn').update('collab:' + id).digest('hex').slice(0, 32);
+const collabLink = id => `${ENV.site}/api/collab?b=${encodeURIComponent(id)}&t=${collabToken(id)}`;
+const COLLAB_TERMS = ['Venir avec les cheveux <b>impérativement propres</b> (lavés).', 'Accepter d’être <b>filmé(e) et photographié(e)</b> pendant la prestation.', 'Accepter que ces images et vidéos soient <b>publiées sur les réseaux de Blvn Braids</b> (Instagram, TikTok, Snapchat : @blvn_braids).'];
+function collabRows(b) { const sn = b.snapshot || {}, hm = d => new Intl.DateTimeFormat('fr-FR', { timeZone: TZ, hour: '2-digit', minute: '2-digit' }).format(d), st = new Date(b.starts_at), en = new Date(st.getTime() + (b.duration_min || 0) * 60000);
+  return [['Coiffure', sn.label || ''], ['Date', fmtWhen(st)], ['Horaires', `de ${hm(st)} à ${hm(en)}`], ['Prix', b.total_cents > 0 ? `${eur(b.total_cents)} à régler sur place` : 'Offert (collab)'], ...(sn.hair === 'own' ? [['Mèches', 'Vous les apportez']] : sn.hair === 'salon' ? [['Mèches', 'Fournies par la coiffeuse']] : []), ['Lieu', 'Chez la coiffeuse (adresse envoyée par message la veille)']]; }
+async function mailCollab(b) {
+  if (!b.contact_email) return false; const rows = collabRows(b);
+  return !!(await sendMail({ to: b.contact_email, subject: `Votre collab avec Blvn Braids · ${fmtWhen(new Date(b.starts_at))}`,
+    html: layout('Votre rendez-vous collab', `<p>Bonjour ${esc(b.client_name || '')},</p><p>Merci de participer à cette collab avec Blvn Braids. Voici le récapitulatif de votre rendez-vous :</p>${rowsHtml(rows)}
+<div style="margin:20px 0 0;padding:14px 18px;background:#fdf1e1;border-radius:14px"><p style="margin:0 0 6px"><b>Les conditions de la collab</b></p><ul style="margin:0;padding-left:18px">${COLLAB_TERMS.map(x => `<li style="margin-bottom:4px">${x}</li>`).join('')}</ul></div>
+<p style="margin:18px 0 8px">Merci de confirmer que vous êtes d’accord :</p><p style="margin:0 0 18px"><a href="${collabLink(b.id)}" style="display:inline-block;background:#1A1A1A;color:#FAFAFA;text-decoration:none;padding:13px 24px;border-radius:999px;font-weight:bold">Lire et accepter les conditions</a></p>
+<p>Un empêchement ou une question ? Répondez simplement à cet e-mail, ou écrivez-nous sur Instagram @blvn_braids.</p><p>À très vite,<br>Blvn Braids</p>`),
+    text: `Votre rendez-vous collab avec Blvn Braids\n${rows.map(r => r.join(' : ')).join('\n')}\n\nConditions : cheveux impérativement propres (lavés) ; vous acceptez d’être filmé(e) et photographié(e) pendant la prestation ; vous acceptez que ces images soient publiées sur les réseaux de Blvn Braids (@blvn_braids).\nPour accepter : ${collabLink(b.id)}` }));
+}
+/* Collab acceptée : confirmation avec tous les détails, à la personne et à la gérante */
+async function mailCollabAccepted(b) {
+  const rows = collabRows(b), when = fmtWhen(new Date(b.starts_at)), day = new Intl.DateTimeFormat('fr-FR', { timeZone: TZ, day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date());
+  const terms = `<div style="margin:20px 0 0;padding:14px 18px;background:#e9f6ee;border-radius:14px"><p style="margin:0 0 6px"><b>Conditions acceptées le ${esc(day)}</b></p><ul style="margin:0;padding-left:18px">${COLLAB_TERMS.map(x => `<li style="margin-bottom:4px">${x}</li>`).join('')}</ul></div>`;
+  const out = { client: false, admin: false };
+  if (b.contact_email) out.client = !!(await sendMail({ to: b.contact_email, subject: `Collab confirmée · ${when}`,
+    html: layout('Votre collab est confirmée', `<p>Bonjour ${esc(b.client_name || '')},</p><p>Merci, vous avez accepté les conditions de la collab. Votre rendez-vous est confirmé. Voici le récapitulatif à conserver :</p>${rowsHtml(rows)}${terms}<p style="margin-top:18px"><b>L’adresse</b> du rendez-vous vous est envoyée par message <b>la veille</b>.</p><p>Un empêchement ? Prévenez-nous le plus tôt possible en répondant à cet e-mail ou sur Instagram @blvn_braids.</p><p>À très vite,<br>Blvn Braids</p>`),
+    text: `Votre collab avec Blvn Braids est confirmée.\n${rows.map(r => r.join(' : ')).join('\n')}\n\nConditions acceptées le ${day} : cheveux impérativement propres (lavés) ; accord pour être filmé(e) et photographié(e) ; accord pour la publication sur les réseaux de Blvn Braids.\nL’adresse vous est envoyée par message la veille.` }).catch(e => { console.error(e); return false; }));
+  if (ENV.adminEmail) out.admin = !!(await sendMail({ to: ENV.adminEmail, subject: `Collab acceptée · ${b.client_name || ''} · ${when}`,
+    html: layout('Conditions de la collab acceptées', `<p><b>${esc(b.client_name || 'La personne')}</b> a accepté les conditions de la collab.</p>${rowsHtml([...rows.filter(r => r[0] !== 'Lieu').map(r => r[0] === 'Mèches' ? ['Mèches', (b.snapshot || {}).hair === 'own' ? 'Elle les apporte' : 'Vous les fournissez'] : r), ['E-mail', b.contact_email || ''], ...(b.contact_phone ? [['Téléphone', b.contact_phone]] : []), ...((b.snapshot || {}).note ? [['Votre note', (b.snapshot || {}).note]] : [])])}${terms}<p style="margin-top:18px">Pensez à lui envoyer l’adresse la veille. Gardez cet e-mail : il sert de trace de son accord.</p>`),
+    text: `${b.client_name || 'La personne'} a accepté les conditions de la collab du ${when} (le ${day}).` }).catch(e => { console.error(e); return false; }));
+  return out;
+}
 const cancelLink = id => `${ENV.site}/api/cancel?b=${encodeURIComponent(id)}&t=${cancelToken(id)}`;
 async function cancelBooking(cur, { refund = false, noShow = false, by = 'admin', message = '' } = {}) {
   let refunded = false;
@@ -593,4 +621,4 @@ async function tooMany(bucket, max, minutes, record = true) {
   } catch (e) { console.error('rate', e); return false; }   // en cas de souci technique, on ne bloque pas le site
 }
 
-module.exports = { hairOf, mailThanks, ENV, q, json, bad, eur, dur, esc, settings, catalog, price, availability, parisDate, fmtWhen, stripe, verifyStripeSignature, sendMail, mailBookingConfirmed, mailRequest, mailReminder, isAdmin, clientIp, tooMany, crypto, layout, rowsHtml, quoteToken, quoteLink, ensureSite, parseImage, monthCalendar, notify, vapid, confirmBooking, abandonBooking, reconcile, sameClientAt, icalToken, icalUrl, icalFeed, adminReminders, sameSecret, checkPromo, promoUsed, promoLabel, issueCodesOnComplete, basePriceOf, cancelBooking, cancelToken, cancelLink, PROMO_MIN, PROMO_RULE };
+module.exports = { mailCollabAccepted, collabToken, collabLink, collabRows, COLLAB_TERMS, mailCollab, hairOf, mailThanks, ENV, q, json, bad, eur, dur, esc, settings, catalog, price, availability, parisDate, fmtWhen, stripe, verifyStripeSignature, sendMail, mailBookingConfirmed, mailRequest, mailReminder, isAdmin, clientIp, tooMany, crypto, layout, rowsHtml, quoteToken, quoteLink, ensureSite, parseImage, monthCalendar, notify, vapid, confirmBooking, abandonBooking, reconcile, sameClientAt, icalToken, icalUrl, icalFeed, adminReminders, sameSecret, checkPromo, promoUsed, promoLabel, issueCodesOnComplete, basePriceOf, cancelBooking, cancelToken, cancelLink, PROMO_MIN, PROMO_RULE };

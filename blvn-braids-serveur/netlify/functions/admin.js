@@ -142,12 +142,16 @@ exports.handler = async ev => {
       const rulesId = (pol.rows.find(r => r.kind === 'rules') || {}).id, cancelId = (pol.rows.find(r => r.kind === 'cancellation') || {}).id;
       if (!rulesId || !cancelId) return L.bad('Les règles du salon ne sont pas publiées', 500);
       const note = String(b.note || '').trim().slice(0, 500), label = `${sv.name} · ${vr.l}`, past = startsAt.getTime() + duration * 60000 < Date.now();
-      const snapshot = { label, lines: [[label, total]], summary: [], duration, manual: true, note, adminReminded: past ? true : undefined };
+      const hair = b.hair === 'own' || b.hair === 'salon' ? b.hair : '';
+      const snapshot = { label, lines: [[label, total]], summary: hair ? [hair === 'own' ? 'Mèches : la personne les apporte' : 'Mèches : vous les fournissez'] : [], duration, manual: true, collab: !!b.collab, hair, note, adminReminded: past ? true : undefined };
       try {
         const r = await L.q(`INSERT INTO bookings (service_id, variant_id, status, starts_at, ends_at, duration_min, travel_buffer_min, at_home, contact_email, contact_phone, client_name, client_note, total_cents, deposit_cents, balance_cents, snapshot, rules_version_id, cancellation_version_id, rules_accepted_at, cancellation_accepted_at, idempotency_key, confirmed_at)
           VALUES ($1,$2,'confirmed',$3,$4,$5,$6,false,$7,$8,$9,$10,$11,0,$11,$12,$13,$14, now(), now(), 'man:' || gen_random_uuid(), now()) RETURNING id`,
           [sv.id, vr.id, startsAt, endsAt, duration, buf, email, String(b.phone || '').trim().slice(0, 30), name, note || null, total, JSON.stringify(snapshot), rulesId, cancelId]);
-        return L.json(200, { ok: true, id: r.rows[0].id, when: L.fmtWhen(startsAt) });
+        let mailed = null;   // collab avec e-mail : la personne reçoit le récapitulatif et les conditions à accepter
+        if (b.collab && email) { mailed = await L.mailCollab({ id: r.rows[0].id, contact_email: email, client_name: name, starts_at: startsAt, duration_min: duration, total_cents: total, snapshot }).catch(e => { console.error('collab mail', e); return false; });
+          await L.q("UPDATE bookings SET snapshot = COALESCE(snapshot,'{}'::jsonb) || jsonb_build_object('collabMail', $2::boolean) WHERE id=$1", [r.rows[0].id, !!mailed]).catch(() => {}); }
+        return L.json(200, { ok: true, id: r.rows[0].id, when: L.fmtWhen(startsAt), mailed });
       } catch (e) { if (/bookings_no_overlap/.test(e.message)) return L.bad('Ce créneau chevauche un autre rendez-vous (la marge entre deux rendez-vous compte aussi). Choisissez une autre heure, ou libérez d’abord le créneau.', 409); throw e; }
     }
     if (b.action === 'extra') {
@@ -159,6 +163,18 @@ exports.handler = async ev => {
         WHERE id=$1 AND status IN ('confirmed','completed') RETURNING total_cents, balance_cents`, [b.id, amt, 'Ajouté sur place · ' + label, label]);
       if (!r.rows[0]) return L.bad('Ce rendez-vous ne peut plus être modifié');
       return L.json(200, { ok: true, total: r.rows[0].total_cents, balance: r.rows[0].balance_cents });
+    }
+    if (b.action === 'collab_mail') {   // (r)envoyer le récapitulatif et les conditions de la collab
+      if (!UUID.test(b.id || '')) return L.bad('Rendez-vous introuvable');
+      const bk = (await L.q('SELECT * FROM bookings WHERE id=$1', [b.id])).rows[0]; if (!bk || !(bk.snapshot || {}).collab) return L.bad('Ce rendez-vous n’est pas une collab');
+      if (!bk.contact_email) return L.bad('Aucune adresse e-mail pour ce rendez-vous');
+      const mailed = await L.mailCollab(bk).catch(() => false);
+      await L.q("UPDATE bookings SET snapshot = COALESCE(snapshot,'{}'::jsonb) || jsonb_build_object('collabMail', $2::boolean) WHERE id=$1", [bk.id, !!mailed]);
+      return mailed ? L.json(200, { ok: true }) : L.bad('L’e-mail n’a pas pu partir', 502);
+    }
+    if (b.action === 'collab') {   // noter (ou retirer) qu’un rendez-vous est une collab : prix réduit ou offert
+      if (!UUID.test(b.id || '')) return L.bad('Rendez-vous introuvable');
+      await L.q("UPDATE bookings SET snapshot = COALESCE(snapshot,'{}'::jsonb) || jsonb_build_object('collab', $2::boolean) WHERE id=$1", [b.id, !!b.on]); return L.json(200, { ok: true });
     }
     if (b.action === 'manual_note') {   // corriger la note d’un rendez-vous
       if (!UUID.test(b.id || '')) return L.bad('Rendez-vous introuvable'); const note = String(b.note || '').trim().slice(0, 500);
