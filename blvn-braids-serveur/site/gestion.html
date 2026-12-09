@@ -513,7 +513,7 @@ function pricing(){
   visGroups(s,v).forEach(g=>{
     const sel=b.sel[g.id];
     if(g.kind==='single'){ const x=itemsOf(g,v).find(i=>i.id===sel); if(x){ lines.push([`${g.l} · ${x.l}`, accMine(x)?0:x.p, accMine(x)?'Vous les apportez':(x.ask||x.own)&&x.p===0?'Offert':'']); extra+=x.d||0; } }
-    else if(g.kind==='multi'){ const m=sel||{}; itemsOf(g,v).forEach(x=>{ const q=+m[x.id]||0; if(q>0){ lines.push([x.unit?`${x.l} (${q} ${unitN(x.unit,q)})`:x.l, accMine(x)?0:x.p==null?null:x.p*q, accMine(x)?'Vous les apportez':x.p===0?'Offert':'']); extra+=(x.d||0)*q; } }); }
+    else if(g.kind==='multi'){ const m=sel||{}; itemsOf(g,v).forEach(x=>{ const q=+m[x.id]||0; if(q>0){ const fr=Math.min(q,x.unit?(x.fq||0):0), paid=q-fr; lines.push([x.unit?`${x.l} (${q} ${unitN(x.unit,q)}${fr&&paid?`, dont ${fr} offert${fr>1?'s':''}`:''})`:x.l, accMine(x)||paid===0?0:x.p==null?null:x.p*paid, accMine(x)?'Vous les apportez':x.p===0||paid===0?'Offert':'']); extra+=(x.d||0)*q; } }); }
     else if(g.kind==='yesno'){ if(sel==='yes'&&g.price!=null) lines.push([`${g.l} · Oui`, g.price]); }
     else if(g.kind==='number'){ const q=Math.round(+sel||0); if(q>0&&g.price!=null) lines.push([`${g.l} (${q}${g.unit?' '+g.unit:''})`, g.price*q]); }
   });
@@ -560,7 +560,7 @@ function canNext(){
     default: return true;
   }
 }
-const updateNext=()=>{const nb=document.querySelector('[data-act="next"]'); if(nb) nb.disabled=!canNext();};
+const updateNext=()=>{const nb=document.querySelector('[data-act="next"]'); if(nb) nb.disabled=!canNext(); const pc=document.getElementById('pc-live'); if(pc) pc.innerHTML=priceCard('Votre tarif');};   // le tarif suit la saisie (quantités, paquets)
 
 /* ---------- Icônes ---------- */
 const IC = {
@@ -681,7 +681,7 @@ function home(){
 
 function stepBar(){return `<div class="steps" role="img" aria-label="Étape ${S.step} sur 7">${[1,2,3,4,5,6,7].map(i=>`<i class="${i<=S.step?'on':''}"></i>`).join('')}</div>`}
 const pr=x=>x.p==null?'à définir':'+ '+eur(x.p)+(x.unit?' / '+x.unit.replace(/s$/,''):'');
-const prO=x=>x.p===0?'Offert':pr(x);   // supplément à 0 € : « Offert »
+const prO=x=>x.p===0?'Offert':x.unit&&x.fq?`${x.fq} ${unitN(x.unit,x.fq)} offert${x.fq>1?'s':''}, puis ${x.p==null?'prix à confirmer':eur(x.p)+' / '+x.unit.replace(/s$/,'')}`:pr(x);   // supplément à 0 € : « Offert »
 /* Supplément choisi : la cliente peut apporter les siens, et doit préciser ce qu’elle veut (couleur, type…) */
 const accMine=x=>!!(x.own&&(S.b.ownAcc||{})[x.id]);
 const accDet=x=>String((S.b.det||{})[x.id]||'').trim();
@@ -801,7 +801,7 @@ function bookInner(){
       ${b.home?`<label for="cp" class="muted">Code postal</label><input id="cp" type="text" inputmode="numeric" maxlength="5" value="${esc(b.cp)}" placeholder="75001" data-act="cp">${SITE_MODE?`<label for="addr" class="muted" style="margin-top:8px;display:block">Adresse complète</label><input id="addr" type="text" autocomplete="street-address" value="${esc(b.addr||'')}" placeholder="Numéro, rue, ville, étage, code…" data-act="addr">`:''}
       <p style="margin:10px 0 0" class="muted">${f===null?'Saisissez votre code postal pour calculer les frais.':isNaN(f)?'Adresse hors Île-de-France : le service à domicile n’est pas disponible.':'Frais de déplacement : '+eur(f)}</p>`:''}</div>`;
     body+=`<div class="card"><label for="note" style="display:block;margin-bottom:6px"><b>Une préférence à signaler à la coiffeuse ?</b> <span class="muted">(facultatif)</span></label><p class="hint" style="margin:0 0 8px">Ce que vous aimez ou ne voulez pas. Exemples : sans cire, sans gel, pas trop serré, cuir chevelu sensible, j’apporte mes accessoires.</p><textarea id="note" rows="3" maxlength="300" data-field="note" placeholder="Ex. : je préfère être coiffée sans cire">${esc(b.note)}</textarea></div>`;
-    body+=priceCard('Votre tarif');
+    body+='<div id="pc-live">'+priceCard('Votre tarif')+'</div>';
   }
   if(S.step===4){
     const ymdL=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');const days=(()=>{let p;try{p=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Paris',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()).split('-').map(Number)}catch(e){}if(!p||p.length!==3||p.some(isNaN)){const n=new Date();p=[n.getFullYear(),n.getMonth()+1,n.getDate()]}return [...Array(SITE_MODE?21:10)].map((_,i)=>new Date(p[0],p[1]-1,p[2]+i+1,12))})();
@@ -1998,11 +1998,11 @@ const OPT_EX = [
   ['flat', 'French', 5, 10, '', 'Quelle couleur de french ?', 0, 'n'], ['flat', 'Dépose de l’ancienne pose', 10, 20, '', '', 0, 'n'], ['per_unit', 'Réparation d’un ongle', 3, 5, 'ongle', '', 0, 'n'],
   ['flat', 'Contours', 5, 10, '', '', 0, 'm'], ['flat', 'Taille de la barbe', 5, 10, '', '', 0, 'm'],
   ['flat', 'Tracé ou dessin', 5, 10, '', 'Quel motif ? (trait simple, étoile, dessin…)', 0, 'm'], ['flat', 'Shampoing', 5, 10, '', '', 0, 'm']];
-function onState(sid) { LIVE.ons = LIVE.ons || {}; return LIVE.ons[sid] || (LIVE.ons[sid] = { sid, kind: 'flat', label: '', price: '', dur: '', unit: '', group: '', glabel: 'Suppléments', free: false, askOn: false, ask: '', own: false }); }
+function onState(sid) { LIVE.ons = LIVE.ons || {}; return LIVE.ons[sid] || (LIVE.ons[sid] = { sid, kind: 'flat', label: '', price: '', dur: '', unit: '', group: '', glabel: 'Suppléments', free: false, askOn: false, ask: '', own: false, fq: '' }); }
 function onPreview(o) {
-  const name = (o.label || '').trim() || 'Nom du supplément', p = o.free ? 0 : o.price === '' ? null : +o.price, unit = (o.unit || '').trim() || 'unité';
+  const name = (o.label || '').trim() || 'Nom du supplément', p = o.free ? 0 : o.price === '' ? null : +o.price, unit = (o.unit || '').trim() || 'unité', fqN = o.kind === 'per_unit' && !o.free ? Math.max(0, Math.round(+o.fq || 0)) : 0;
   const q = o.askOn ? ((o.ask || '').trim() || 'Précisez votre choix (couleur, type…)') : '';
-  const item = { l: name, p, unit: o.kind === 'per_unit' ? unit : '' };
+  const item = { l: name, p, unit: o.kind === 'per_unit' ? unit : '', fq: fqN };
   const s = ((LIVE.data || {}).services || []).find(x => x.id === o.sid) || {}, g = (s.groups || []).find(x => x.id === o.group);
   const title = g ? g.l : ((o.glabel || '').trim() || 'Suppléments');
   const d = +o.dur || 0;
@@ -2027,6 +2027,8 @@ function onForm(s) {
     <div class="row" style="gap:8px;flex-wrap:wrap;align-items:stretch">${card('flat', 'Toute la coiffure', 'Un seul prix, peu importe la quantité. La cliente coche.', 'Perles +5 € pour toute la coiffure')}${card('per_unit', 'Par paquet ou à l’unité', 'La cliente indique combien elle en veut.', 'Perles 3 € le paquet · 2 paquets = 6 €')}</div>
     <p class="fl" style="margin:14px 0 6px">3. Payant ou offert ?</p>
     <div class="chips"><button class="chip" data-act="on_tog" data-s="${s.id}" data-k="free" data-v="0" aria-pressed="${!o.free}">Payant</button><button class="chip" data-act="on_tog" data-s="${s.id}" data-k="free" data-v="1" aria-pressed="${!!o.free}">Offert<br><small>la cliente voit « Offert »</small></button></div>
+    ${o.kind === 'per_unit' && !o.free ? `<label class="fl" for="on-fq-${s.id}">Combien en offrez-vous ? <span class="muted">(vide = aucun)</span></label><input id="on-fq-${s.id}" type="number" min="0" max="99" step="1" inputmode="numeric" value="${esc(o.fq || '')}" data-on="fq" data-s="${s.id}" placeholder="Ex. : 2" style="max-width:140px">
+    <p class="hint">Exemple : vous offrez <b>2 paquets</b> de perles, les suivants sont payants. La cliente qui en prend 4 paie seulement 2 paquets. Vous offrez tout, peu importe la quantité ? Choisissez plutôt « Toute la coiffure » et « Offert ».</p>` : ''}
     <p class="fl" style="margin:14px 0 6px">4. Nom, prix et durée</p>
     <label class="fl" for="on-l-${s.id}" style="margin-top:0">Nom affiché à la cliente</label><input id="on-l-${s.id}" type="text" maxlength="120" value="${esc(o.label)}" data-on="label" data-s="${s.id}" placeholder="Ex. : Coupe des pointes">
     <div class="row" style="gap:8px;flex-wrap:wrap;justify-content:flex-start;margin-top:10px;align-items:center">
@@ -2282,8 +2284,11 @@ function liveAdmin() {
     const sizeOpts = cur => `<option value="">Grosseur comprise…</option>${SIZES.map(([k, l]) => `<option value="${k}" ${cur === k ? 'selected' : ''}>${l}</option>`).join('')}`;
     const lenOpts = cur => `<option value="">Longueur comprise…</option>${LENGTHS.filter(x => x[0] !== 'other').map(([k, l]) => `<option value="${k}" ${cur === k ? 'selected' : ''}>${l}</option>`).join('')}`;
     const svOf = v => SV.find(x => x.id === v.serviceId) || {};
+    const famBar = (s, g, list) => { const h = list.filter(v => v.hidden).length, all = h === list.length, k = 'lf:' + s.id + '|' + g;
+      return `<div class="row" style="gap:8px;flex-wrap:wrap;justify-content:flex-start;align-items:center;margin:0 0 10px"><span class="muted" style="font-size:13px">Famille · ${list.length} modèle${list.length > 1 ? 's' : ''}</span>${all ? '<span class="badge">Masquée</span>' : h ? `<span class="badge">${h} masqué${h > 1 ? 's' : ''}</span>` : '<span class="badge ok">Visible</span>'}
+        ${h ? actBtn('la_fvis', `data-s="${s.id}" data-g="${esc(g)}" data-v="1"`, 'Afficher toute la famille', true) : ''}${!all ? actBtn('la_fvis', `data-s="${s.id}" data-g="${esc(g)}" data-v="0"`, 'Masquer toute la famille') : ''}${actBtn('la_fdel', `data-s="${s.id}" data-g="${esc(g)}"`, S.delArm === k ? `Confirmer : supprimer ${list.length} modèle${list.length > 1 ? 's' : ''}` : 'Supprimer la famille')}</div>`; };
     const famBlocks = s => { const vs = VS.filter(v => v.serviceId === s.id), fams = [...new Set(vs.map(v => v.group || ''))];
-      return fams.map(g => `<p class="serif" style="font-style:italic;font-size:21px;margin:${g === fams[0] ? '0' : '18px'} 0 8px;border-bottom:1.5px solid var(--ink);padding-bottom:4px">${g ? esc(g) : 'Sans famille'}</p>` + (vs.some(v => (v.group || '') === g && (v.askSize || v.askLen)) ? gridForm(s, g, vs.filter(v => (v.group || '') === g)) : '') + vs.filter(v => (v.group || '') === g).map(vrow).join('')).join(''); };
+      return fams.map(g => `<p class="serif" style="font-style:italic;font-size:21px;margin:${g === fams[0] ? '0' : '18px'} 0 8px;border-bottom:1.5px solid var(--ink);padding-bottom:4px">${g ? esc(g) : 'Sans famille'}</p>` + famBar(s, g, vs.filter(v => (v.group || '') === g)) + (vs.some(v => (v.group || '') === g && (v.askSize || v.askLen)) ? gridForm(s, g, vs.filter(v => (v.group || '') === g)) : '') + vs.filter(v => (v.group || '') === g).map(vrow).join('')).join(''); };
     /* ----- Grille de prix et de temps : une par famille, avec exceptions par modèle ----- */
     const GL = LENGTHS.filter(x => x[0] !== 'other'), gkey = (sid, g) => sid + '|' + (g || ''), gid = t => t.replace(/[^a-zA-Z0-9]/g, '_');
     const famGrid = (sid, g) => { const o = { size: {}, length: {} }; (d.grids || []).filter(r => r.scope_id === gkey(sid, g)).forEach(r => { o[r.kind][r.k] = { p: r.price_cents, d: r.extra_min || 0 }; }); return o; };
@@ -2343,7 +2348,20 @@ function liveAdmin() {
         <p class="hint">La cliente voit ce nombre déjà rempli : elle ne devine plus. Le site lui conseille aussi de prendre 1 paquet en plus par sécurité, car vous n’avez pas de réserve dans toutes les couleurs. La couleur ou le numéro des mèches lui est toujours demandé.</p>
         <label class="fl" for="la-hns-${v.id}">4. Pour quels modèles ?</label><select id="la-hns-${v.id}" class="sel" style="max-width:100%"><option value="one">ce modèle seulement</option>${fam > 1 ? `<option value="group">les ${fam} modèles de la famille « ${esc(v.group || 'Sans famille')} »</option>` : ''}<option value="service">tous les modèles de « ${esc(svOf(v).name || '')} »</option></select>
         <button class="btn small" style="margin-top:10px" data-act="la_hairadd" data-v="${v.id}">Ajouter ces mèches</button></details>`; };
-    const vrow = v => `<div class="arow2"><div class="row" style="align-items:flex-start"><b style="min-width:0">${esc(v.label)}</b>${v.hidden ? '<span class="badge">Masqué</span>' : ''}</div>
+    const actBtn = (act, data, label, strong) => `<button class="btn small ${strong ? '' : 'ghost'}" style="font-size:12px;padding:6px 12px;white-space:nowrap" data-act="${act}" ${data}>${label}</button>`;
+    /* Déplacer un modèle : vers une autre famille, ou vers une autre prestation */
+    const moveBox = v => { const here = v.serviceId + '|' + (v.group || '');
+      const opts = SV.map(s => { const fams = [...new Set(VS.filter(x => x.serviceId === s.id).map(x => x.group || ''))].filter(Boolean);
+        return `<optgroup label="${esc(s.name)}">${fams.map(g => { const k = s.id + '|' + g; return k === here ? '' : `<option value="${esc(k)}">${esc(s.name)} › ${esc(g)}</option>`; }).join('')}<option value="${s.id}|__new">${esc(s.name)} › nouvelle famille…</option></optgroup>`; }).join('');
+      return `<div style="border:1.5px dashed var(--ink);border-radius:14px;padding:12px 14px;margin:6px 0 10px">
+        <p class="hint" style="margin:0 0 6px">Aujourd’hui : <b>${esc(v.service || '')} › ${esc(v.group || 'Sans famille')}</b>. Le prix, la durée et les photos du modèle sont gardés.</p>
+        <label class="fl" for="la-mv-${v.id}" style="margin-top:0">Où le ranger ?</label><select id="la-mv-${v.id}" class="sel" style="max-width:100%">${opts}</select>
+        <label class="fl" for="la-mvn-${v.id}">Nom de la nouvelle famille <span class="muted">(seulement si vous avez choisi « nouvelle famille »)</span></label><input id="la-mvn-${v.id}" type="text" maxlength="60" placeholder="Ex. : Twists" style="width:100%">
+        <div class="row" style="gap:8px;flex-wrap:wrap;justify-content:flex-start;margin-top:10px"><button class="btn small" data-act="la_vmove" data-id="${v.id}" data-l="${esc(v.label)}">Déplacer ici</button><button class="btn small ghost" data-act="la_vmoveopen" data-id="${v.id}">Annuler</button></div></div>`; };
+    const vrow = v => `<div class="arow2"><div class="row" style="align-items:flex-start"><b style="min-width:0">${esc(v.label)}</b>${v.hidden ? '<span class="badge">Masqué</span>' : '<span class="badge ok">Visible</span>'}</div>
+      <div class="row" style="gap:8px;flex-wrap:wrap;justify-content:flex-start;margin:8px 0 4px">${actBtn('la_vvis', `data-id="${v.id}" data-v="${v.hidden ? 1 : 0}"`, v.hidden ? 'Afficher ce modèle' : 'Masquer ce modèle', v.hidden)}${actBtn('la_vmoveopen', `data-id="${v.id}"`, 'Déplacer')}${actBtn('la_vdel', `data-id="${v.id}"`, S.delArm === 'lv:' + v.id ? 'Confirmer la suppression' : 'Supprimer ce modèle')}</div>
+      ${LIVE.mvOpen === v.id ? moveBox(v) : ''}
+      ${v.hidden ? '<p class="hint" style="margin:0 0 4px">Les clientes ne voient pas ce modèle.</p>' : ''}
         <small class="muted">${esc(svOf(v).name || '')}${v.group ? ' › ' + esc(v.group) : ''} · ${v.price == null ? 'sur devis' : eur(c2e(v.price))}${v.duration ? ' · ' + dur(v.duration) : ' · durée à définir'}</small>
         <p style="margin:6px 0 0;font-size:13px">${payInfo(v)}</p>
         <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px;justify-content:flex-start">
@@ -2361,9 +2379,7 @@ function liveAdmin() {
         <div style="margin-top:12px;display:flex;gap:12px;align-items:center;flex-wrap:wrap">${v.photo ? `<img src="${v.photo}" alt="" style="width:64px;height:64px;object-fit:cover;border-radius:12px;border:1.5px solid var(--ink)">` : '<span class="muted" style="font-size:13px">Pas de photo d’exemple</span>'}
           <input id="la-vf-${v.id}" type="file" accept="image/*" style="max-width:190px;font-size:13px"><button class="btn small ghost" data-act="la_vphoto" data-id="${v.id}">${v.photo ? 'Changer la photo' : 'Ajouter la photo'}</button>${v.photo ? `<button class="btn small ghost" data-act="la_vphoto_rm" data-id="${v.id}">Retirer</button>` : ''}</div>
         ${hairForm(v)}
-        <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:12px;justify-content:flex-start"><button class="btn small" data-act="la_variant" data-id="${v.id}">Enregistrer</button>
-        <button class="btn small ghost" data-act="la_vvis" data-id="${v.id}" data-v="${v.hidden ? 1 : 0}">${v.hidden ? 'Afficher' : 'Masquer'}</button>
-        <button class="btn small ghost" data-act="la_vdel" data-id="${v.id}">${S.delArm === 'lv:' + v.id ? 'Confirmer la suppression' : 'Supprimer'}</button></div></div>`;
+        <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:12px;justify-content:flex-start"><button class="btn small" data-act="la_variant" data-id="${v.id}">Enregistrer ce modèle</button></div></div>`;
     const hmForm = s => { const has = !!((s.hair && (s.hair.types || []).length) || VS.some(v => v.serviceId === s.id && (v.hair || []).length)), cur = s.hairMode || (has ? 'no' : 'na');
       const c = (k, t, d) => `<button class="chip" style="border-radius:18px;text-align:left" aria-pressed="${cur === k}" data-act="la_hmode" data-s="${s.id}" data-k="${k}">${t}<br><small>${d}</small></button>`;
       return `<details style="margin-top:6px" ${LIVE.hmOpen === s.id ? 'open' : ''}><summary>Mèches : ${cur === 'incl' ? 'incluses dans le prix' : cur === 'no' ? 'non incluses' : 'pas de mèches pour cette prestation'}</summary>
@@ -2384,7 +2400,8 @@ function liveAdmin() {
               <label style="display:flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" id="la-ov-${o.id}" ${o.hidden ? '' : 'checked'}>Visible</label><button class="btn small ghost" style="font-size:12px;padding:6px 12px" data-act="la_odel" data-id="${o.id}" data-g="${g.id}">${S.delArm === 'lo:' + o.id ? 'Confirmer' : 'Supprimer'}</button></div>
             ${o.p === 0 ? '<p class="hint" style="margin:6px 0 0">0 € : la cliente voit « <b>Offert</b> ».</p>' : ''}
             <label class="fl" for="la-oa-${o.id}" style="font-size:13px">Question posée à la cliente <span class="muted">(vide = aucune)</span></label><input id="la-oa-${o.id}" type="text" maxlength="160" value="${esc(o.ask || '')}" placeholder="Ex. : Quelle couleur de perles ?" style="width:100%">
-            <label style="display:flex;gap:6px;align-items:center;font-size:13px;margin-top:8px"><input type="checkbox" id="la-ow-${o.id}" ${o.own ? 'checked' : ''}>La cliente peut apporter les siens (sans supplément)</label></div>`).join('')}`).join('')}
+            <label style="display:flex;gap:6px;align-items:center;font-size:13px;margin-top:8px"><input type="checkbox" id="la-ow-${o.id}" ${o.own ? 'checked' : ''}>La cliente peut apporter les siens (sans supplément)</label>
+            ${o.unit ? `<label style="display:flex;gap:8px;align-items:center;font-size:13px;margin-top:8px;flex-wrap:wrap">Nombre offert<input id="la-of-${o.id}" type="number" min="0" max="99" step="1" inputmode="numeric" value="${o.fq || ''}" placeholder="0" style="width:80px"><span class="muted">${esc(o.unit)}(s) gratuits, les suivants payants</span></label>` : ''}</div>`).join('')}`).join('')}
         <button class="btn small" style="margin-top:12px" data-act="la_opts" data-s="${s.id}">Enregistrer les options</button></details>${onForm(s)}`; };
     const suppForm = s => `<details style="margin-top:6px"><summary>Anciens suppléments de toute la prestation (sans le temps)</summary>
         <p class="hint" style="margin-top:8px"><b>Préférez la « Grille de prix et de temps » de chaque famille</b>, plus haut : elle gère aussi la durée et passe avant ces montants. Ceux-ci ne servent que pour les familles dont la grille est vide.</p><p class="hint">Montant <b>ajouté</b> au prix du modèle quand la cliente choisit autre chose que ce qui est compris. <b>0</b> = même prix. <b>Vide</b> = « à confirmer » : la cliente envoie une demande au lieu de payer.</p>
@@ -2405,7 +2422,8 @@ function liveAdmin() {
         <label class="fl" for="la-sn">Nom</label><input id="la-sn" type="text" maxlength="60">
         <label class="fl" for="la-sc">Catégorie</label><select id="la-sc" class="sel" style="max-width:100%;width:100%">${CT.map(c => `<option value="${esc(c.id)}">${esc(c.label)}${c.active ? '' : ' (masquée)'}</option>`).join('')}</select>
         <button class="btn" style="margin-top:12px" data-act="la_sadd">Créer la prestation</button></div>` +
-      SV.map(s => `<div class="row" style="margin-top:22px"><h3 style="margin:0;flex:1">${esc(s.name)}</h3>${s.visible ? '<span class="badge ok">Visible</span>' : '<span class="badge">Masquée</span>'}<button class="btn small ghost" data-act="la_svis" data-id="${s.id}" data-v="${s.visible ? 0 : 1}">${s.visible ? 'Masquer' : 'Afficher'}</button></div>
+      SV.map(s => `<div class="row" style="margin-top:22px"><h3 style="margin:0;flex:1">${esc(s.name)}</h3>${s.visible ? '<span class="badge ok">Visible</span>' : '<span class="badge">Masquée</span>'}<button class="btn small ghost" data-act="la_svis" data-id="${s.id}" data-v="${s.visible ? 0 : 1}">${s.visible ? 'Masquer' : 'Afficher'}</button><button class="btn small ghost" data-act="la_sdel" data-id="${s.id}">${S.delArm === 'ls:' + s.id ? 'Confirmer' : 'Supprimer'}</button></div>
+        ${S.delArm === 'ls:' + s.id ? '<p class="hint" style="margin:6px 0 0">Touchez « Confirmer » pour supprimer la prestation avec tous ses modèles et suppléments. Si elle a déjà des réservations, elle sera seulement masquée.</p>' : ''}
         <div class="card">${famBlocks(s) || '<p class="muted">Aucun modèle pour l’instant.</p>'}${addForm(s)}${hmForm(s)}${suppForm(s)}${optForm(s)}</div>`).join('') + `<datalist id="la-fams">${[...new Set(VS.map(v => v.group).filter(Boolean))].map(g => `<option value="${esc(g)}">`).join('')}</datalist>`; }
 
   if (LIVE.tab === 'hours') body = `<p class="muted">Vos jours et heures d’ouverture. Laissez un jour vide pour le fermer. Les créneaux proposés aux clientes en découlent (par pas de 30 min, 30 min de battement entre deux rendez-vous).</p><div class="card"><h4>Délai minimum pour réserver en ligne</h4><p class="muted">Combien de temps à l’avance une cliente doit-elle réserver ? ${noticeText(d.notice == null ? 24 : d.notice)}</p><div class="row" style="gap:8px;justify-content:flex-start"><select id="la-notice" class="sel">${[[0, 'Aucun délai'], [1, '1 heure'], [2, '2 heures'], [3, '3 heures'], [6, '6 heures'], [12, '12 heures'], [24, '24 heures'], [48, '48 heures']].map(([h, l]) => `<option value="${h}" ${(d.notice == null ? 24 : d.notice) === h ? 'selected' : ''}>${l}</option>`).join('')}</select><button class="btn small" data-act="la_notice">Enregistrer</button></div><p class="hint" style="margin-top:8px">Réglage enregistré : <b>${(d.notice == null ? 24 : d.notice) === 0 ? 'aucun délai' : (d.notice == null ? 24 : d.notice) + ' h'}</b>. Augmentez-le pour avoir plus de temps pour vous organiser, réduisez-le pour accepter la dernière minute. L’annulation avec remboursement reste possible jusqu’à 24 h avant le rendez-vous.</p></div><div class="card">${[1, 2, 3, 4, 5, 6, 7].map(w => { const h = d.hours.find(x => x.weekday === w) || {}; return `<div class="edit"><label style="width:92px">${WD[w]}</label><input id="la-hs-${w}" type="time" value="${(h.starts_at || '').slice(0, 5)}" style="width:110px"><span class="muted">→</span><input id="la-he-${w}" type="time" value="${(h.ends_at || '').slice(0, 5)}" style="width:110px"></div>`; }).join('')}<button class="btn" style="margin-top:12px" data-act="la_hours">Enregistrer les horaires</button></div>
@@ -2457,6 +2475,22 @@ Object.assign(ACT, {
     if (!label) { flash('Donnez un nom au modèle'); return 'stop'; }
     liveAdminPost({ action: 'variant_add', serviceId: s, label, group: val('la-ng-' + s), price: val('la-np-' + s), duration: val('la-nd-' + s), askSize: ck('la-ns-' + s), askLen: ck('la-nln-' + s), refSize: val('la-nrs-' + s), refLen: val('la-nrl-' + s) }, 'Modèle ajouté'); return 'stop'; },
   la_vvis(el) { liveAdminPost({ action: 'variant_visible', id: el.dataset.id, visible: el.dataset.v === '1' }, el.dataset.v === '1' ? 'Modèle affiché' : 'Modèle masqué'); return 'stop'; },
+  la_vmoveopen(el) { LIVE.mvOpen = LIVE.mvOpen === el.dataset.id ? null : el.dataset.id; return 'keep'; },
+  la_vmove(el) { const id = el.dataset.id, d = val('la-mv-' + id), i = d.indexOf('|'), sid = d.slice(0, i); let g = d.slice(i + 1);
+    if (!sid) { flash('Choisissez où ranger le modèle'); return 'stop'; }
+    if (g === '__new') { g = val('la-mvn-' + id).trim(); if (!g) { flash('Écrivez le nom de la nouvelle famille'); return 'stop'; } }
+    LIVE.mvOpen = null; liveAdminPost({ action: 'variant_meta', id, label: el.dataset.l, serviceId: sid, group: g }, 'Modèle déplacé'); return 'stop'; },
+  la_fvis(el) { liveAdminPost({ action: 'family_visible', serviceId: el.dataset.s, group: el.dataset.g, visible: el.dataset.v === '1' }, el.dataset.v === '1' ? 'Famille affichée' : 'Famille masquée'); return 'stop'; },
+  la_fdel(el) { const k = 'lf:' + el.dataset.s + '|' + el.dataset.g; if (S.delArm !== k) { S.delArm = k; return 'keep'; } S.delArm = '';
+    (async () => { try { const r = await fetch(API('admin'), { method: 'POST', headers: hdrs(), body: JSON.stringify({ action: 'family_delete', serviceId: el.dataset.s, group: el.dataset.g }) }); const j = await r.json();
+      S.toast = !r.ok ? (j.error || 'Erreur') : j.hidden ? `${j.deleted} supprimé(s), ${j.hidden} masqué(s) car déjà réservé(s)` : 'Famille supprimée'; } catch (e) { S.toast = 'Connexion impossible'; }
+      await liveAdminLoad(); loadCatalog(); })();
+    return 'stop'; },
+  la_sdel(el) { const k = 'ls:' + el.dataset.id; if (S.delArm !== k) { S.delArm = k; return 'keep'; } S.delArm = '';
+    (async () => { try { const r = await fetch(API('admin'), { method: 'POST', headers: hdrs(), body: JSON.stringify({ action: 'service_delete', id: el.dataset.id }) }); const j = await r.json();
+      S.toast = !r.ok ? (j.error || 'Erreur') : j.deleted ? 'Prestation supprimée' : 'Cette prestation a déjà des réservations : elle a été masquée au lieu d’être supprimée'; } catch (e) { S.toast = 'Connexion impossible'; }
+      await liveAdminLoad(); loadCatalog(); })();
+    return 'stop'; },
   la_vdel(el) { const k = 'lv:' + el.dataset.id; if (S.delArm !== k) { S.delArm = k; return 'keep'; } S.delArm = '';
     (async () => { try { const r = await fetch(API('admin'), { method: 'POST', headers: hdrs(), body: JSON.stringify({ action: 'variant_delete', id: el.dataset.id }) }); const j = await r.json();
       S.toast = !r.ok ? (j.error || 'Erreur') : j.deleted ? 'Modèle supprimé' : 'Ce modèle a déjà des réservations : il a été masqué au lieu d’être supprimé'; } catch (e) { S.toast = 'Connexion impossible'; }
@@ -2468,12 +2502,12 @@ Object.assign(ACT, {
   on_tog(el) { const o = onState(el.dataset.s); o[el.dataset.k] = el.dataset.v === '1'; LIVE.onOpen = el.dataset.s; return 'keep'; },
   on_chk(el) { const o = onState(el.dataset.s); o[el.dataset.k] = !!el.checked; LIVE.onOpen = el.dataset.s; return 'keep'; },
   on_add(el) { const o = onState(el.dataset.s); if (!(o.label || '').trim()) { flash('Donnez un nom au supplément'); return 'stop'; }
-    liveAdminPost({ action: 'option_add', serviceId: o.sid, kind: o.kind, label: o.label, ask: o.askOn ? ((o.ask || '').trim() || 'Précisez votre choix (couleur, type…)') : '', own: !!o.own, price: o.free ? 0 : o.price, duration: o.dur, unit: o.unit, groupId: o.group || '__new', groupLabel: o.glabel }, 'Option ajoutée : elle est visible côté cliente').then(() => { delete (LIVE.ons || {})[o.sid]; LIVE.onOpen = null; render(); }); return 'stop'; },
+    liveAdminPost({ action: 'option_add', serviceId: o.sid, kind: o.kind, label: o.label, ask: o.askOn ? ((o.ask || '').trim() || 'Précisez votre choix (couleur, type…)') : '', own: !!o.own, freeQty: o.kind === 'per_unit' && !o.free ? (+o.fq || 0) : 0, price: o.free ? 0 : o.price, duration: o.dur, unit: o.unit, groupId: o.group || '__new', groupLabel: o.glabel }, 'Option ajoutée : elle est visible côté cliente').then(() => { delete (LIVE.ons || {})[o.sid]; LIVE.onOpen = null; render(); }); return 'stop'; },
   la_odel(el) { const k = 'lo:' + el.dataset.id; if (S.delArm !== k) { S.delArm = k; return 'keep'; } S.delArm = ''; liveAdminPost({ action: 'option_delete', id: el.dataset.id, groupId: el.dataset.g }, 'Option supprimée'); return 'stop'; },
   la_opts(el) { const s = ((LIVE.data || {}).services || []).find(x => x.id === el.dataset.s); if (!s) return 'stop';
     const options = [], groups = [];
     (s.groups || []).forEach(g => { if (g.kind === 'number') groups.push({ id: g.id, price: val('la-gp-' + g.id) });
-      (g.items || []).forEach(o => options.push({ id: o.id, label: val('la-ol-' + o.id), price: val('la-op-' + o.id), duration: val('la-od-' + o.id), visible: !!(document.getElementById('la-ov-' + o.id) || {}).checked, ask: val('la-oa-' + o.id).trim(), own: !!(document.getElementById('la-ow-' + o.id) || {}).checked })); });
+      (g.items || []).forEach(o => options.push({ id: o.id, label: val('la-ol-' + o.id), price: val('la-op-' + o.id), duration: val('la-od-' + o.id), visible: !!(document.getElementById('la-ov-' + o.id) || {}).checked, ask: val('la-oa-' + o.id).trim(), own: !!(document.getElementById('la-ow-' + o.id) || {}).checked, freeQty: document.getElementById('la-of-' + o.id) ? (+val('la-of-' + o.id) || 0) : 0 })); });
     liveAdminPost({ action: 'options_save', options, groups }, 'Options enregistrées'); return 'stop'; },
   la_gridsave(el) { const pre = el.dataset.pre, rows = []; LIVE.gridOpen = pre;
     [['length', LENGTHS.filter(x => x[0] !== 'other')], ['size', SIZES]].forEach(([kd, L]) => L.forEach(([k]) => { const p = val(pre + '-' + kd + '-' + k + '-p'), m = val(pre + '-' + kd + '-' + k + '-m'); if (p !== '' || m !== '') rows.push({ kind: kd, k, price: p === '' ? '0' : p, min: m }); }));

@@ -320,6 +320,18 @@ exports.handler = async ev => {
       try { await L.q('DELETE FROM service_variants WHERE id=$1', [b.id]); return L.json(200, { ok: true, deleted: true }); }
       catch (e) { if (e.code === '23503') { await L.q('UPDATE service_variants SET is_visible=false WHERE id=$1', [b.id]); return L.json(200, { ok: true, deleted: false }); } throw e; }
     }
+    if (b.action === 'family_visible') {   // afficher ou masquer tous les modèles d’une famille
+      const r = await L.q("UPDATE service_variants SET is_visible=$3 WHERE service_id=$1 AND COALESCE(grp,'')=$2", [b.serviceId, String(b.group || ''), !!b.visible]); return L.json(200, { ok: true, count: r.rowCount || 0 });
+    }
+    if (b.action === 'family_delete') {   // supprimer une famille : chaque modèle est supprimé, ou masqué s’il a déjà des réservations
+      const vs = (await L.q("SELECT id FROM service_variants WHERE service_id=$1 AND COALESCE(grp,'')=$2", [b.serviceId, String(b.group || '')])).rows; let deleted = 0, hidden = 0;
+      for (const v of vs) { try { await L.q('DELETE FROM service_variants WHERE id=$1', [v.id]); deleted++; } catch (e) { if (e.code !== '23503') throw e; await L.q('UPDATE service_variants SET is_visible=false WHERE id=$1', [v.id]); hidden++; } }
+      return L.json(200, { ok: true, deleted, hidden });
+    }
+    if (b.action === 'service_delete') {   // supprimer une prestation : impossible si elle a déjà des réservations (elle est alors masquée)
+      try { await L.q('DELETE FROM services WHERE id=$1', [b.id]); return L.json(200, { ok: true, deleted: true }); }
+      catch (e) { if (e.code === '23503') { await L.q('UPDATE services SET is_visible=false WHERE id=$1', [b.id]); return L.json(200, { ok: true, deleted: false }); } throw e; }
+    }
     if (b.action === 'service_add') {
       const name = String(b.name || '').trim().slice(0, 60); if (!name) return L.bad('Donnez un nom à la prestation');
       const cat = (await L.q('SELECT id FROM service_categories WHERE slug=$1', [b.category])).rows[0]; if (!cat) return L.bad('Catégorie introuvable');
@@ -358,7 +370,8 @@ exports.handler = async ev => {
       const ins = await L.q(`INSERT INTO service_options (group_id, slug, label, kind, unit_label, price_cents, extra_duration_min, sort_order, is_visible) VALUES ($1,$2,$3,$4,$5,$6,$7,(SELECT COALESCE(MAX(sort_order),0)+1 FROM service_options WHERE group_id=$1),true) RETURNING id`,
         [gid, slugify(label) + '-' + L.crypto.randomBytes(3).toString('hex'), label, kind, unit, pc, dm]);
       const ask = String(b.ask || '').replace(/\s+/g, ' ').trim().slice(0, 160), own = !!b.own, oid = ((ins.rows || [])[0] || {}).id;   // précision demandée à la cliente ; elle peut apporter les siens
-      if (oid && (ask || own)) await L.q('INSERT INTO site_option_meta (option_id, ask, own_ok) VALUES ($1,$2,$3) ON CONFLICT (option_id) DO UPDATE SET ask=EXCLUDED.ask, own_ok=EXCLUDED.own_ok', [oid, ask, own]);
+      const fq = kind === 'per_unit' ? Math.min(99, Math.max(0, Math.round(+b.freeQty || 0))) : 0;   // nombre offert (ex. : les 2 premiers paquets)
+      if (oid && (ask || own || fq)) await L.q('INSERT INTO site_option_meta (option_id, ask, own_ok, free_qty) VALUES ($1,$2,$3,$4) ON CONFLICT (option_id) DO UPDATE SET ask=EXCLUDED.ask, own_ok=EXCLUDED.own_ok, free_qty=EXCLUDED.free_qty', [oid, ask, own, fq]);
       return L.json(200, { ok: true });
     }
     if (b.action === 'option_delete') { await L.q('DELETE FROM service_options WHERE id=$1', [b.id]); await L.q('DELETE FROM site_option_meta WHERE option_id=$1', [b.id]).catch(() => {}); await L.q('DELETE FROM option_groups g WHERE g.id=$1 AND NOT EXISTS (SELECT 1 FROM service_options o WHERE o.group_id=g.id)', [b.groupId || null]).catch(() => {}); return L.json(200, { ok: true }); }
@@ -368,7 +381,7 @@ exports.handler = async ev => {
         const pc = cents(o.price), dm = mins(o.duration), lb = String(o.label || '').trim().slice(0, 120);
         if ((pc != null && !(pc >= 0)) || (dm != null && !(dm >= 0))) return L.bad('Prix ou durée invalide');
         await L.q('UPDATE service_options SET price_cents=$2, extra_duration_min=$3, label=COALESCE(NULLIF($4,\'\'), label), is_visible=$5 WHERE id=$1', [o.id, pc, dm, lb, o.visible !== false]);
-        if (o.ask !== undefined || o.own !== undefined) await L.q('INSERT INTO site_option_meta (option_id, ask, own_ok) VALUES ($1,$2,$3) ON CONFLICT (option_id) DO UPDATE SET ask=EXCLUDED.ask, own_ok=EXCLUDED.own_ok', [o.id, String(o.ask || '').replace(/\s+/g, ' ').trim().slice(0, 160), !!o.own]);
+        if (o.ask !== undefined || o.own !== undefined) await L.q('INSERT INTO site_option_meta (option_id, ask, own_ok, free_qty) VALUES ($1,$2,$3,$4) ON CONFLICT (option_id) DO UPDATE SET ask=EXCLUDED.ask, own_ok=EXCLUDED.own_ok, free_qty=EXCLUDED.free_qty', [o.id, String(o.ask || '').replace(/\s+/g, ' ').trim().slice(0, 160), !!o.own, Math.min(99, Math.max(0, Math.round(+o.freeQty || 0)))]);
       }
       for (const g of (b.groups || []).slice(0, 100)) {
         const pc = cents(g.price); if (pc != null && !(pc >= 0)) return L.bad('Prix invalide');

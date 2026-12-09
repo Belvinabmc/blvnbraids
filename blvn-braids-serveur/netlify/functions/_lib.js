@@ -60,7 +60,7 @@ async function catalog() {
   const vph = await q('SELECT variant_id, extract(epoch from updated_at)::bigint AS t FROM site_variant_photos');
   const vhair = await q('SELECT id, variant_id, label, texture, price_cents, unit_label, suggested FROM site_variant_hair ORDER BY sort_order, created_at');   // mèches fournies, prix propres à chaque modèle
   const grid = await q('SELECT scope, scope_id, kind, k, price_cents, extra_min FROM site_grid');
-  const ometa = Object.fromEntries((await q('SELECT option_id, ask, own_ok FROM site_option_meta')).rows.map(r => [r.option_id, r]));   // suppléments : précision demandée à la cliente, et « elle peut apporter les siens »   // grille de prix et de temps : par famille, avec exceptions par modèle
+  const ometa = Object.fromEntries((await q('SELECT * FROM site_option_meta')).rows.map(r => [r.option_id, r]));   // suppléments : précision demandée à la cliente, et « elle peut apporter les siens »   // grille de prix et de temps : par famille, avec exceptions par modèle
   const [cats, svcs, vars, rules, hair, groups, opts, media, pol] = await Promise.all([
     q('SELECT * FROM service_categories ORDER BY sort_order'),
     q('SELECT * FROM services ORDER BY sort_order'),
@@ -86,7 +86,7 @@ async function catalog() {
       variants: vars.rows.filter(v => v.service_id === s.id).map(v => ({ grid: gridFor(grid.rows, s.id, v, sizeSupp, lengthSupp), id: v.id, g: v.grp, l: v.label, p: v.base_price_cents, d: v.base_duration_min, askSize: v.asks_size, askLen: v.asks_length, refSize: v.reference_size, refLen: v.reference_length, quote: v.base_price_cents == null, from: v.is_from_price, hidden: !v.is_visible, photo: (r => r ? `/api/media?v=${v.id}&t=${r.t}` : null)(vph.rows.find(x => x.variant_id === v.id)),
         hair: (t => t.length ? { types: t } : null)(vhair.rows.filter(h => h.variant_id === v.id).map(h => ({ id: h.id, l: h.label, tx: h.texture || '', p: h.price_cents, unit: h.unit_label || '', sug: h.suggested || null, d: 0 }))) })),
       groups: groups.rows.filter(g => g.service_id === s.id).map(g => ({ id: g.id, l: g.label, kind: g.kind, required: g.required, hidden: !g.is_visible, scope: g.scope || { mode: 'all', ids: [] }, cond: g.cond, price: g.price_cents, unit: g.unit_label || '', min: g.min_value ?? '', max: g.max_value ?? '', ph: g.placeholder || '',
-        items: opts.rows.filter(o => o.group_id === g.id).map(o => ({ id: o.id, l: o.label, p: o.price_cents, d: o.extra_duration_min || 0, unit: o.kind === 'per_unit' ? (o.unit_label || '') : '', only: (o.allowed_variant_groups || []).join('|'), hidden: !o.is_visible, photo: photoOf('option', o.id), ask: (ometa[o.id] || {}).ask || '', own: !!(ometa[o.id] || {}).own_ok })) })),
+        items: opts.rows.filter(o => o.group_id === g.id).map(o => ({ id: o.id, l: o.label, p: o.price_cents, d: o.extra_duration_min || 0, unit: o.kind === 'per_unit' ? (o.unit_label || '') : '', only: (o.allowed_variant_groups || []).join('|'), hidden: !o.is_visible, photo: photoOf('option', o.id), ask: (ometa[o.id] || {}).ask || '', own: !!(ometa[o.id] || {}).own_ok, fq: o.kind === 'per_unit' ? Math.max(0, +(ometa[o.id] || {}).free_qty || 0) : 0 })) })),
     };
   });
   const categories = cats.rows.map(c => ({ id: c.slug, label: c.label, active: c.is_visible }));
@@ -135,7 +135,8 @@ function price(s, v, ans, set) {
   for (const g of visGroups(s, v, sel)) {
     const a = sel[g.id]; const items = g.items.filter(x => !x.hidden && okItem(x, v));
     if (g.kind === 'single') { const x = items.find(i => i.id === a); if (x) { if (x.ask || x.own) acc(x, `${g.l} · ${x.l}`, x.p); else lines.push([`${g.l} · ${x.l}`, x.p]); extra += x.d || 0; summary.push(`${g.l} : ${x.l}`); } else if (g.required && items.length) missing.push(g.l); }
-    else if (g.kind === 'multi') { const m = a || {}; const chosen = items.filter(x => +m[x.id] > 0); chosen.forEach(x => { const n = +m[x.id]; acc(x, x.unit ? `${x.l} (${n} ${x.unit}${n > 1 && !/s$/.test(x.unit) ? 's' : ''})` : x.l, x.p == null ? null : x.p * n); extra += (x.d || 0) * n; }); if (chosen.length) summary.push(`${g.l} : ${chosen.map(x => x.l).join(', ')}`); else if (g.required && items.length) missing.push(g.l); }
+    else if (g.kind === 'multi') { const m = a || {}; const chosen = items.filter(x => +m[x.id] > 0); chosen.forEach(x => { const n = +m[x.id], fr = Math.min(n, x.fq || 0), paid = n - fr;   // les premiers peuvent être offerts (ex. : 2 paquets offerts, les suivants payants)
+      acc(x, x.unit ? `${x.l} (${n} ${x.unit}${n > 1 && !/s$/.test(x.unit) ? 's' : ''}${fr && paid ? `, dont ${fr} offert${fr > 1 ? 's' : ''}` : ''})` : x.l, paid === 0 ? 0 : x.p == null ? null : x.p * paid); extra += (x.d || 0) * n; }); if (chosen.length) summary.push(`${g.l} : ${chosen.map(x => x.l).join(', ')}`); else if (g.required && items.length) missing.push(g.l); }
     else if (g.kind === 'yesno') { if (a === 'yes' || a === 'no') { if (a === 'yes' && g.price != null) lines.push([`${g.l} · Oui`, g.price]); summary.push(`${g.l} : ${a === 'yes' ? 'Oui' : 'Non'}`); } else if (g.required) missing.push(g.l); }
     else if (g.kind === 'number') { const n = Math.round(+a); const ok = a !== '' && a != null && Number.isFinite(n) && n >= (+g.min || 0) && (g.max === '' || g.max == null || n <= +g.max); if (ok) { if (g.price != null && n > 0) lines.push([`${g.l} (${n}${g.unit ? ' ' + g.unit : ''})`, g.price * n]); summary.push(`${g.l} : ${n}${g.unit ? ' ' + g.unit : ''}`); } else if (g.required || (a !== '' && a != null)) missing.push(g.l); }
     else if (g.kind === 'text') { if ((a || '').trim()) summary.push(`${g.l} : ${String(a).trim().slice(0, 400)}`); else if (g.required) missing.push(g.l); }
@@ -716,6 +717,7 @@ const ensureSite = () => (siteReady ||= q(`
   ALTER TABLE site_grid ENABLE ROW LEVEL SECURITY;
   CREATE TABLE IF NOT EXISTS site_option_meta (option_id uuid PRIMARY KEY, ask text NOT NULL DEFAULT '', own_ok boolean NOT NULL DEFAULT false);
   ALTER TABLE site_option_meta ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE site_option_meta ADD COLUMN IF NOT EXISTS free_qty integer NOT NULL DEFAULT 0;
   ALTER TABLE site_variant_hair ADD COLUMN IF NOT EXISTS texture text NOT NULL DEFAULT '';
   ALTER TABLE site_variant_hair ENABLE ROW LEVEL SECURITY;
   ALTER TABLE site_review_likes ENABLE ROW LEVEL SECURITY; ALTER TABLE site_review_replies ENABLE ROW LEVEL SECURITY;
