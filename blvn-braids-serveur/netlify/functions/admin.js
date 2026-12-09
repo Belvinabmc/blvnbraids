@@ -144,7 +144,8 @@ exports.handler = async ev => {
       if (!rulesId || !cancelId) return L.bad('Les règles du salon ne sont pas publiées', 500);
       const note = String(b.note || '').trim().slice(0, 500), label = `${sv.name} · ${vr.l}`, past = startsAt.getTime() + duration * 60000 < Date.now();
       const hair = b.hair === 'own' || b.hair === 'salon' ? b.hair : '';
-      const snapshot = { label, lines: [[label, total]], summary: hair ? [hair === 'own' ? 'Mèches : la personne les apporte' : 'Mèches : vous les fournissez'] : [], duration, manual: true, collab: !!b.collab, hair, note, adminReminded: past ? true : undefined };
+      const size = L.SIZES[b.size] ? b.size : '', length = L.LENGTHS[b.length] && b.length !== 'other' ? b.length : '';
+      const snapshot = { label, lines: [[label, total]], summary: L.manualSummary({ size, length, hair }), duration, manual: true, collab: !!b.collab, hair, size, length, note, adminReminded: past ? true : undefined };
       try {
         const r = await L.q(`INSERT INTO bookings (service_id, variant_id, status, starts_at, ends_at, duration_min, travel_buffer_min, at_home, contact_email, contact_phone, client_name, client_note, total_cents, deposit_cents, balance_cents, snapshot, rules_version_id, cancellation_version_id, rules_accepted_at, cancellation_accepted_at, idempotency_key, confirmed_at)
           VALUES ($1,$2,'confirmed',$3,$4,$5,$6,false,$7,$8,$9,$10,$11,0,$11,$12,$13,$14, now(), now(), 'man:' || gen_random_uuid(), now()) RETURNING id`,
@@ -176,6 +177,18 @@ exports.handler = async ev => {
     if (b.action === 'collab') {   // noter (ou retirer) qu’un rendez-vous est une collab : prix réduit ou offert
       if (!UUID.test(b.id || '')) return L.bad('Rendez-vous introuvable');
       await L.q("UPDATE bookings SET snapshot = COALESCE(snapshot,'{}'::jsonb) || jsonb_build_object('collab', $2::boolean) WHERE id=$1", [b.id, !!b.on]); return L.json(200, { ok: true });
+    }
+    if (b.action === 'manual_update') {   // compléter ou corriger un rendez-vous noté par la gérante, tant qu’il n’est pas terminé
+      if (!UUID.test(b.id || '')) return L.bad('Rendez-vous introuvable');
+      const cur = (await L.q('SELECT * FROM bookings WHERE id=$1', [b.id])).rows[0]; if (!cur || !(cur.snapshot || {}).manual) return L.bad('Seuls les rendez-vous notés par vous peuvent être modifiés ici');
+      if (cur.status !== 'confirmed') return L.bad('Ce rendez-vous est terminé ou annulé : il ne peut plus être modifié');
+      const sn = cur.snapshot || {}, size = L.SIZES[b.size] ? b.size : '', length = L.LENGTHS[b.length] && b.length !== 'other' ? b.length : '', hair = b.hair === 'own' || b.hair === 'salon' ? b.hair : '';
+      const total = b.price === '' || b.price == null ? cur.total_cents : Math.round(+b.price * 100); if (!(total >= cur.deposit_cents && total <= 500000)) return L.bad('Le prix n’est pas valide');
+      const note = String(b.note || '').trim().slice(0, 500), extras = (sn.extras || []).reduce((t, x) => t + (+x.amount || 0), 0), base = Math.max(0, total - extras);
+      const lines = [[sn.label, base], ...(sn.lines || []).slice(1)];
+      await L.q("UPDATE bookings SET total_cents=$2, balance_cents=$2 - deposit_cents, client_note=$3, snapshot = COALESCE(snapshot,'{}'::jsonb) || $4::jsonb WHERE id=$1",
+        [cur.id, total, note || null, JSON.stringify({ size, length, hair, note, summary: L.manualSummary({ size, length, hair }), lines })]);
+      return L.json(200, { ok: true });
     }
     if (b.action === 'manual_note') {   // corriger la note d’un rendez-vous
       if (!UUID.test(b.id || '')) return L.bad('Rendez-vous introuvable'); const note = String(b.note || '').trim().slice(0, 500);
