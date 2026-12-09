@@ -12,6 +12,7 @@ exports.handler = async ev => {
     await L.ensureSite();
     if (ev.httpMethod === 'GET') {
       if ((ev.queryStringParameters || {}).stats) return L.json(200, await L.monthlyStats(12));
+      if ((ev.queryStringParameters || {}).dispo) return L.json(200, await L.freeOverview(+(ev.queryStringParameters || {}).dur || 180, await L.settings()));
       if ((ev.queryStringParameters || {}).push === 'key') return L.json(200, { key: (await L.vapid()).pub });
       const qm = (ev.queryStringParameters || {}).month;
       if (qm) { try { return L.json(200, await L.monthCalendar(qm, await L.settings(), null, true)); } catch (e) { if (/Mois/.test(e.message)) return L.bad('Mois invalide'); throw e; } }

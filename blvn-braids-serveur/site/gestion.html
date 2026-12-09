@@ -1628,7 +1628,7 @@ function videoPoster(src){
     v.onseeked=()=>{ try{ const c=document.createElement('canvas'); const k=Math.min(1,640/(v.videoWidth||640)); c.width=Math.round((v.videoWidth||640)*k); c.height=Math.round((v.videoHeight||360)*k); c.getContext('2d').drawImage(v,0,0,c.width,c.height); fin(c.toDataURL('image/jpeg',.8)); }catch(e){ fin(null); } };
     v.onerror=()=>fin(null); setTimeout(()=>fin(null),4000); v.src=src; }catch(e){ res(null); } });
 }
-const INPUT_ACTS=new Set(['cp','lenother','bundles','gqty','hcolor']);
+const INPUT_ACTS=new Set(['cp','lenother','bundles','gqty','hcolor','la_disposel']);
 
 /* ---------- Site en ligne : liaison avec le serveur ---------- */
 const API = p => '/api/' + p;
@@ -1737,7 +1737,7 @@ async function liveAdminLoad() {
 async function liveAdminPost(body, okMsg) {
   try { const r = await fetch(API('admin'), { method: 'POST', headers: hdrs(), body: JSON.stringify(body) }); const j = await r.json(); S.toast = r.ok ? okMsg : (j.error || 'Erreur'); }
   catch (e) { S.toast = 'Connexion impossible'; }
-  LIVE.stats = null; await liveAdminLoad(); loadSite(); loadCatalog(); if (LIVE.cal) loadCal(LIVE.cal.ym);
+  LIVE.stats = null; LIVE.dispo = null; await liveAdminLoad(); loadSite(); loadCatalog(); if (LIVE.cal) loadCal(LIVE.cal.ym);
 }
 /* ---------- Calendrier des disponibilités (gestion) et image pour les stories ---------- */
 const ymNow = () => { try { const v = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()).slice(0, 7); if (/^\d{4}-\d{2}$/.test(v)) return v; } catch (e) {} const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); };
@@ -1746,12 +1746,14 @@ const ymLabel = ym => { const [y, m] = ym.split('-').map(Number); return new Dat
 async function loadCal(ym) {
   LIVE.cal = { ym, days: (LIVE.cal && LIVE.cal.ym === ym && LIVE.cal.days) || null, sel: LIVE.cal && LIVE.cal.ym === ym ? LIVE.cal.sel : null, img: null, loading: true }; render();
   try { const r = await fetch(API('admin') + '?month=' + ym, { headers: hdrs() }); const j = await r.json(); if (!r.ok) throw new Error(j.error || 'Erreur');
-    LIVE.cal.days = j.days; LIVE.cal.notice = j.notice; LIVE.cal.err = ''; try { LIVE.cal.img = (await drawStory(LIVE.cal)).toDataURL('image/png'); } catch (e) {} }
+    LIVE.cal.days = j.days; LIVE.cal.notice = j.notice; LIVE.cal.err = ''; try { LIVE.cal.img = await storyImg(); } catch (e) {} }
   catch (e) { LIVE.cal.err = 'Calendrier indisponible. Réessayez.'; }
   LIVE.cal.loading = false; render();
 }
 /* Image 1080 × 1920 (format story) : seuls les jours disponibles ou non sont montrés, jamais le nom des clientes */
-async function drawStory(cal) {
+const storyD = () => LIVE.dispo && !LIVE.dispo.err && (LIVE.dispo.days || []).length ? LIVE.dispo : null;
+async function storyImg() { return (await drawStory(LIVE.cal, storyD(), dispoName(LIVE.data || {}))).toDataURL('image/png'); }
+async function drawStory(cal, D, name) {
   const W = 1080, H = 1920, CORAL = '#FF5A5F', INK = '#1A1A1A', PAPER = '#FAFAFA';
   try { await Promise.all([document.fonts.load('400 150px "Mrs Saint Delafield"'), document.fonts.load('400 64px "Bodoni Moda"'), document.fonts.load('italic 400 44px "Bodoni Moda"'), document.fonts.load('500 30px "Jost"'), document.fonts.load('400 30px "Jost"')]); } catch (e) {}
   const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d');
@@ -1769,13 +1771,20 @@ async function drawStory(cal) {
   x.font = '500 28px "Jost", sans-serif'; x.globalAlpha = .6; ['L', 'M', 'M', 'J', 'V', 'S', 'D'].forEach((l, i) => x.fillText(l, GX + i * CELL + CELL / 2, GY - 26)); x.globalAlpha = 1;
   cal.days.forEach((d, i) => { const k = (cal.days[0].weekday - 1) + i, px = GX + (k % 7) * CELL + CELL / 2, py = GY + Math.floor(k / 7) * CELL + CELL / 2, n = String(+d.date.slice(8));
     x.font = '500 42px "Jost", sans-serif';
-    if (d.status === 'free') { x.beginPath(); x.arc(px, py, 48, 0, Math.PI * 2); x.fillStyle = INK; x.fill(); x.fillStyle = PAPER; x.fillText(n, px, py + 15); }
+    const pd = D ? (D.days || []).find(z => z.date === d.date) : null;
+    if (d.status === 'free' && pd && pd.level === 'few') { x.beginPath(); x.arc(px, py, 46, 0, Math.PI * 2); x.fillStyle = PAPER; x.fill(); x.lineWidth = 5; x.strokeStyle = INK; x.stroke(); x.fillStyle = INK; x.fillText(n, px, py + 15); }   // presque complet : cercle vide
+    else if (d.status === 'free') { x.beginPath(); x.arc(px, py, 48, 0, Math.PI * 2); x.fillStyle = INK; x.fill(); x.fillStyle = PAPER; x.fillText(n, px, py + 15); }
     else { x.fillStyle = INK; x.globalAlpha = d.status === 'past' ? .16 : .34; x.fillText(n, px, py + 15);
       if (d.status !== 'past') { x.lineWidth = 3; x.strokeStyle = INK; x.beginPath(); x.moveTo(px - 26, py + 22); x.lineTo(px + 26, py - 22); x.stroke(); } x.globalAlpha = 1; } });
-  const LY = GY + weeks * CELL + 62; x.font = '400 30px "Jost", sans-serif'; x.textAlign = 'left';
-  x.beginPath(); x.arc(GX + 40, LY - 10, 20, 0, Math.PI * 2); x.fillStyle = INK; x.fill(); x.fillText('Disponible', GX + 76, LY);
-  x.globalAlpha = .34; x.font = '500 34px "Jost", sans-serif'; x.fillText('12', GX + 470, LY + 2); x.lineWidth = 3; x.beginPath(); x.moveTo(GX + 466, LY + 6); x.lineTo(GX + 512, LY - 28); x.stroke(); x.globalAlpha = 1;
-  x.font = '400 30px "Jost", sans-serif'; x.fillText('Complet ou fermé', GX + 530, LY);
+  const LY = GY + weeks * CELL + 62; x.textAlign = 'left'; x.fillStyle = INK;
+  if (D) { x.font = '400 27px "Jost", sans-serif';
+    x.beginPath(); x.arc(GX + 26, LY - 9, 17, 0, Math.PI * 2); x.fillStyle = INK; x.fill(); x.fillText('Disponible', GX + 54, LY);
+    x.beginPath(); x.arc(GX + 252, LY - 9, 15, 0, Math.PI * 2); x.lineWidth = 4; x.strokeStyle = INK; x.stroke(); x.fillText('Dernières places', GX + 280, LY);
+    x.globalAlpha = .34; x.font = '500 30px "Jost", sans-serif'; x.fillText('12', GX + 548, LY + 1); x.lineWidth = 3; x.beginPath(); x.moveTo(GX + 545, LY + 5); x.lineTo(GX + 585, LY - 25); x.stroke(); x.globalAlpha = 1;
+    x.font = '400 27px "Jost", sans-serif'; x.fillText('Complet ou fermé', GX + 600, LY); }
+  else { x.font = '400 30px "Jost", sans-serif'; x.beginPath(); x.arc(GX + 40, LY - 10, 20, 0, Math.PI * 2); x.fillStyle = INK; x.fill(); x.fillText('Disponible', GX + 76, LY);
+    x.globalAlpha = .34; x.font = '500 34px "Jost", sans-serif'; x.fillText('12', GX + 470, LY + 2); x.lineWidth = 3; x.beginPath(); x.moveTo(GX + 466, LY + 6); x.lineTo(GX + 512, LY - 28); x.stroke(); x.globalAlpha = 1;
+    x.font = '400 30px "Jost", sans-serif'; x.fillText('Complet ou fermé', GX + 530, LY); }
   const BY = cardY + cardH; x.textAlign = 'center';
   x.font = '400 36px "Jost", sans-serif'; x.fillText('Réservez votre créneau sur', W / 2, BY + 110);
   x.font = '400 78px "Bodoni Moda", serif'; x.fillText('blvnbraids.com', W / 2, BY + 205);
@@ -1784,7 +1793,7 @@ async function drawStory(cal) {
 }
 async function saveStory() {
   const cal = LIVE.cal; if (!cal || !cal.days) return;
-  const cv = await drawStory(cal), name = 'disponibilites-' + cal.ym + '.png';
+  const cv = await drawStory(cal, storyD(), dispoName(LIVE.data || {})), name = 'disponibilites-' + cal.ym + '.png';
   cv.toBlob(async b => { if (!b) { flash('Image indisponible'); return; }
     try { const f = new File([b], name, { type: 'image/png' }); if (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent) && navigator.canShare && navigator.canShare({ files: [f] })) { await navigator.share({ files: [f] }); return; } } catch (e) { if (e && e.name === 'AbortError') return; }
     const u = URL.createObjectURL(b), a = document.createElement('a'); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 4000); flash('Image téléchargée'); }, 'image/png');
@@ -1811,6 +1820,69 @@ function calOff(sel, cal) {
       <button class="btn" style="margin-top:12px" data-act="la_calblock" data-d="${sel.date}">Bloquer</button>
       <p class="hint">${mode === 'all' ? '' : 'Aucun rendez-vous ne pourra commencer ni se terminer pendant la plage bloquée. '}${sel.booked ? 'Les rendez-vous déjà confirmés ne sont pas annulés : seules les nouvelles réservations sont empêchées.' : ''}</p></div>`;
 }
+/* ---------- Mes disponibilités restantes : heures libres et places pour une coiffure ---------- */
+function dispoDur(d) { const k = LIVE.dispoSel || 'd:180'; if (k.startsWith('v:')) { const v = ((d || LIVE.data || {}).variants || []).find(x => x.id === k.slice(2)); return v && v.duration ? v.duration : 180; } return +k.slice(2) || 180; }
+function dispoName(d) { const k = LIVE.dispoSel || 'd:180'; if (k.startsWith('v:')) { const v = ((d || LIVE.data || {}).variants || []).find(x => x.id === k.slice(2)); if (v) return v.label; } return 'une coiffure de ' + dur(dispoDur(d)); }
+async function loadDispo() { if (LIVE.dispoLoading) return; LIVE.dispoLoading = true; const want = dispoDur();
+  try { const r = await fetch(API('admin') + '?dispo=1&dur=' + want, { headers: hdrs() }); LIVE.dispo = r.ok ? await r.json() : { err: 'Disponibilités indisponibles pour le moment.', days: [], duration: want }; } catch (e) { LIVE.dispo = { err: 'Connexion impossible.', days: [], duration: want }; }
+  LIVE.dispoLoading = false; if (LIVE.cal && LIVE.cal.days) { try { LIVE.cal.img = await storyImg(); } catch (e) {} } render(); }
+/* 09:00 09:30 10:00 14:00 → [['09:00','10:00'],['14:00','14:00']] : les heures de début possibles, regroupées */
+function hmRanges(list) { const mm = t => +t.slice(0, 2) * 60 + +t.slice(3), out = []; (list || []).forEach(t => { const l = out[out.length - 1]; if (l && mm(t) - mm(l[1]) <= 30) l[1] = t; else out.push([t, t]); }); return out; }
+const hmTxt = t => (+t.slice(0, 2)) + '\u00a0h' + (t.slice(3) === '00' ? '' : '\u00a0' + t.slice(3));
+const rangesTxt = list => hmRanges(list).map(([a, z]) => a === z ? 'à ' + hmTxt(a) : 'entre ' + hmTxt(a) + ' et ' + hmTxt(z)).join(', ou ');
+const dayLong = ymd => new Date(ymd + 'T12:00:00Z').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
+function dispoText(d) { const D = LIVE.dispo; if (!D) return ''; const open = D.days.filter(x => x.starts.length).slice(0, 8);
+  return `Mes prochaines disponibilités pour ${dispoName(d)} :\n` + (open.length ? open.map(x => `• ${dayLong(x.date)} : début possible ${rangesTxt(x.starts)}`).join('\n') : 'Je suis complète pour le moment.') + '\nDites-moi le créneau qui vous convient, ou réservez sur blvnbraids.com'; }
+function dispoCard(d) {
+  const D = LIVE.dispo, want = dispoDur(d); if (!D || (D.duration !== want && !D.err)) { setTimeout(loadDispo, 0); if (!D) return '<div class="card"><h4>Mes disponibilités</h4><p class="muted" role="status" style="margin:0">Calcul en cours…</p></div>'; }
+  const VS = d.variants || [], SV = d.services || [], k = LIVE.dispoSel || 'd:180';
+  const opts = `<optgroup label="Par durée">${[60, 90, 120, 180, 240, 300, 360, 480].map(n => `<option value="d:${n}" ${k === 'd:' + n ? 'selected' : ''}>Une coiffure de ${dur(n)}</option>`).join('')}</optgroup>` + SV.map(sv => { const vs = VS.filter(v => v.serviceId === sv.id && v.duration); return vs.length ? `<optgroup label="${esc(sv.name)}">${vs.map(v => `<option value="v:${v.id}" ${k === 'v:' + v.id ? 'selected' : ''}>${esc((v.group ? v.group + ' · ' : '') + v.label)} · ${dur(v.duration)}</option>`).join('')}</optgroup>` : ''; }).join('');
+  const head = `<h4>Mes disponibilités</h4><p class="muted" style="margin:0 0 4px;font-size:14px">Ce qu’il vous reste, pour répondre tout de suite à une cliente qui vous demande en direct.</p>
+    <label class="fl" for="la-dsel">Pour quelle coiffure ?</label><select id="la-dsel" class="sel" style="max-width:100%" data-act="la_disposel">${opts}</select>
+    <p class="hint">Le nombre de places dépend de la durée : un trou de 6 h, c’est 1 place pour une coiffure de 6 h, mais 2 ou 3 pour une coiffure de 2 h.</p>`;
+  if (D.err) return `<div class="card">${head}<p class="err">${esc(D.err)}</p></div>`;
+  const days = D.days, today = days[0] || { freeMin: 0, places: 0 }, wkEnd = days.findIndex(x => x.weekday === 7), week = days.slice(0, wkEnd < 0 ? 7 : wkEnd + 1), month = days.filter(x => x.date.slice(0, 7) === D.today.slice(0, 7));
+  const sum = (L, f) => L.reduce((t, x) => t + (x[f] || 0), 0), hrs = n => { const h = Math.round(n / 30) / 2; return String(h).replace('.', ',') + ' h'; }, fd = L => L.filter(x => x.places).length;
+  const tile = (t, L) => `<div style="flex:1 1 30%;min-width:0;border:1.5px solid var(--ink);border-radius:16px;padding:12px 10px;background:var(--paper)"><div class="muted" style="font-size:12px">${t}</div><div style="font-size:21px;font-weight:600;line-height:1.15;margin-top:2px">${sum(L, 'places')} place${sum(L, 'places') > 1 ? 's' : ''}</div><div style="font-size:12.5px;margin-top:3px">${hrs(sum(L, 'freeMin'))} libres${L.length > 1 ? `<br>${fd(L)} jour${fd(L) > 1 ? 's' : ''} possible${fd(L) > 1 ? 's' : ''}` : ''}</div></div>`;
+  const next = days.filter(x => !x.closed).slice(0, LIVE.dispoMore ? 31 : 7), vid = k.startsWith('v:') ? k.slice(2) : '';
+  const rows = next.map(x => `<div style="padding:10px 0;border-top:1px solid #e5e5e5"><div class="row" style="align-items:flex-start;gap:8px"><span style="min-width:0"><b>${(t => t.charAt(0).toUpperCase() + t.slice(1))(dayLong(x.date))}</b><br>${x.starts.length ? `<span style="font-size:14px">Début possible ${rangesTxt(x.starts)}</span><br><small class="muted">${x.places} place${x.places > 1 ? 's' : ''} · ${hrs(x.freeMin)} libres</small>` : `<span class="muted" style="font-size:14px">Complet pour cette durée${x.freeMin ? ' · ' + hrs(x.freeMin) + ' libres en tout' : ''}</span>`}</span>${x.starts.length ? `<button class="btn small" style="flex:none;font-size:12px" data-act="la_manopen" data-d="${x.date}" data-t="${x.starts[0]}" data-n="${D.duration}" data-v="${vid}">Noter un rdv</button>` : ''}</div></div>`).join('');
+  return `<div class="card">${head}
+    <div style="display:flex;gap:8px;margin:12px 0 4px">${tile('Aujourd’hui', [today])}${tile('Cette semaine', week)}${tile('Ce mois-ci', month)}</div>
+    <p class="hint">Pour ${esc(dispoName(d))}. Calculé avec vos horaires, vos blocages, vos rendez-vous et votre marge de ${D.buffer} min entre deux rendez-vous.</p>
+    <b style="font-size:14px;display:block;margin-top:14px">Les prochains jours</b>${rows || '<p class="muted">Aucun jour d’ouverture à venir.</p>'}
+    <button class="btn small ghost" style="margin-top:10px" data-act="la_dispomore">${LIVE.dispoMore ? 'Voir moins de jours' : 'Voir les 30 prochains jours'}</button>
+    <div style="border-top:1px solid #e5e5e5;margin-top:14px;padding-top:14px"><b style="font-size:14px">Envoyer mes créneaux à une cliente</b>
+      <button class="btn" style="margin-top:10px" data-act="la_dispocopy">Copier le message</button><button class="btn ghost" style="margin-top:10px" data-act="la_dispoimg">Télécharger l’image des créneaux</button>
+      ${LIVE.dispoCopy ? `<label class="fl" for="la-dtxt">Le message (copié, à coller dans votre conversation)</label><textarea id="la-dtxt" rows="7" readonly style="font-size:14px">${esc(dispoText(d))}</textarea>` : ''}
+      <p class="hint">Le message donne vos créneaux en texte. Il est fait pour la coiffure choisie en haut. L’image, au format story, est générale : elle montre vos heures encore libres, sans parler d’une coiffure, d’après vos horaires d’ouverture et de fermeture (délai minimum de ${D.notice} h compris).</p></div></div>`;
+}
+/* Image « créneaux disponibles » à envoyer ou publier : les prochains jours et les heures de début possibles */
+async function drawSlots(D, name) {
+  const W = 1080, H = 1920, CORAL = '#FF5A5F', INK = '#1A1A1A', PAPER = '#FAFAFA';
+  try { await Promise.all([document.fonts.load('400 150px "Mrs Saint Delafield"'), document.fonts.load('400 64px "Bodoni Moda"'), document.fonts.load('italic 400 44px "Bodoni Moda"'), document.fonts.load('500 30px "Jost"'), document.fonts.load('400 30px "Jost"')]); } catch (e) {}
+  const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d'), sp = v => { try { x.letterSpacing = v; } catch (e) {} };
+  x.fillStyle = CORAL; x.fillRect(0, 0, W, H); x.textAlign = 'center'; x.textBaseline = 'alphabetic'; x.fillStyle = INK;
+  sp('0px'); x.font = '400 170px "Mrs Saint Delafield", cursive'; x.fillText('Blvn Braids', W / 2, 290);
+  sp('14px'); x.font = '400 30px "Jost", sans-serif'; x.fillText('HAIRSTYLIST', W / 2 + 7, 342); sp('0px');
+  const list = D.days.filter(d => !d.closed).slice(0, 7), ROW = 128, cardY = 400, cardH = 236 + list.length * ROW + 14, cx0 = 60, cw = W - 120, R = 56;
+  x.beginPath(); x.moveTo(cx0 + R, cardY); x.arcTo(cx0 + cw, cardY, cx0 + cw, cardY + cardH, R); x.arcTo(cx0 + cw, cardY + cardH, cx0, cardY + cardH, R); x.arcTo(cx0, cardY + cardH, cx0, cardY, R); x.arcTo(cx0, cardY, cx0 + cw, cardY, R); x.closePath(); x.fillStyle = PAPER; x.fill(); x.lineWidth = 4; x.strokeStyle = INK; x.stroke();
+  x.fillStyle = INK; x.font = '400 70px "Bodoni Moda", serif'; x.fillText('Créneaux disponibles', W / 2, cardY + 110);
+  x.font = 'italic 400 42px "Bodoni Moda", serif'; x.fillText('les prochains jours', W / 2, cardY + 174);
+  list.forEach((d, i) => { const y = cardY + 236 + i * ROW, dt = new Date(d.date + 'T12:00:00Z'), wins = d.windows || [], free = wins.length > 0, wtxt = 'Libre ' + wins.map(w => 'de ' + hmTxt(w[0]) + ' à ' + hmTxt(w[1])).join(', et ');
+    x.globalAlpha = .18; x.fillRect(cx0 + 50, y - 26, cw - 100, 2); x.globalAlpha = 1;
+    x.beginPath(); x.arc(cx0 + 110, y + 44, 42, 0, Math.PI * 2); if (free) { x.fillStyle = INK; x.fill(); } else { x.globalAlpha = .34; x.lineWidth = 3; x.stroke(); x.globalAlpha = 1; }
+    x.textAlign = 'center'; x.fillStyle = free ? PAPER : INK; x.globalAlpha = free ? 1 : .34; x.font = '500 40px "Jost", sans-serif'; x.fillText(String(dt.getUTCDate()), cx0 + 110, y + 58); x.globalAlpha = 1; x.fillStyle = INK;
+    x.textAlign = 'left'; x.globalAlpha = free ? 1 : .4; x.font = '500 36px "Jost", sans-serif'; const wd = dt.toLocaleDateString('fr-FR', { weekday: 'long', timeZone: 'UTC' }); x.fillText(wd.charAt(0).toUpperCase() + wd.slice(1) + ' ' + dt.getUTCDate() + ' ' + dt.toLocaleDateString('fr-FR', { month: 'long', timeZone: 'UTC' }), cx0 + 186, y + 32);
+    x.font = '400 31px "Jost", sans-serif'; let t = free ? wtxt : 'Complet'; while (x.measureText(t).width > cw - 250 && t.length > 14) t = t.slice(0, -2); if (free && t !== wtxt) t += '…'; x.fillText(t, cx0 + 186, y + 78); x.globalAlpha = 1; });
+  const BY = cardY + cardH; x.textAlign = 'center'; x.fillStyle = INK;
+  x.font = '400 36px "Jost", sans-serif'; x.fillText('Réservez votre créneau sur', W / 2, BY + 100);
+  x.font = '400 78px "Bodoni Moda", serif'; x.fillText('blvnbraids.com', W / 2, BY + 192);
+  sp('8px'); x.font = '400 32px "Jost", sans-serif'; x.fillText('@blvn_braids', W / 2 + 4, BY + 256); sp('0px');
+  return c;
+}
+function shareCanvas(cv, name) { cv.toBlob(async b => { if (!b) { flash('Image indisponible'); return; }
+    try { const f = new File([b], name, { type: 'image/png' }); if (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent) && navigator.canShare && navigator.canShare({ files: [f] })) { await navigator.share({ files: [f] }); return; } } catch (e) { if (e && e.name === 'AbortError') return; }
+    const u = URL.createObjectURL(b), a = document.createElement('a'); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 4000); flash('Image téléchargée'); }, 'image/png'); }
 function calTab() {
   const cal = LIVE.cal; if (!cal) { setTimeout(() => loadCal(ymNow()), 0); return '<p class="muted" role="status">Chargement du calendrier…</p>'; }
   const ST = { free: 'Disponible', full: 'Complet', late: 'Délai dépassé', blocked: 'Bloqué par vous', closed: 'Fermé', past: 'Passé' }, nh = cal.notice == null ? 24 : cal.notice;
@@ -1825,11 +1897,12 @@ function calTab() {
   const items = sel && (sel.items || []).length ? `<div style="margin:10px 0 0">${sel.items.map(it => `<div class="row" style="align-items:flex-start;padding:8px 0;border-top:1px solid #e5e5e5"><div style="min-width:0"><b>${esc(it.time)} – ${esc(it.end)}</b> · ${esc(it.name)}<br><small class="muted">${esc(it.label)}${it.manual ? ' · noté par vous' : ''}${it.collab ? ' · <b>collab</b>' : ''}</small>${it.status === 'held' ? `<br><small>Paiement en cours${it.until ? ', créneau gardé jusqu’à ' + esc(it.until) : ''}</small>` : ''}</div>${it.status === 'held' ? `<button class="btn small ghost" style="font-size:12px" data-act="la_release" data-id="${it.id}">${S.delArm === 'lrl:' + it.id ? 'Confirmer' : 'Libérer'}</button>` : '<span class="badge ok">Confirmé</span>'}</div>`).join('')}</div>` : (sel && sel.status !== 'past' ? '<p class="muted" style="margin:8px 0 0;font-size:14px">Aucun rendez-vous ce jour-là.</p>' : '');
   const panel = sel ? `<div class="card"><h4>${new Date(sel.date + 'T12:00').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}</h4><p style="margin:0 0 4px"><b>${ST[sel.status]}</b></p><p class="muted" style="margin:0 0 10px;font-size:14px">${why}</p>${items}
       ${sel.partial ? '<p style="margin:10px 0 0;font-size:14px"><b>Une partie de cette journée est bloquée</b> : les clientes ne voient que les horaires restants.</p>' : ''}${calOff(sel, cal)}</div></div>` : '<p class="muted" style="margin-top:12px">Touchez un jour pour voir ses rendez-vous, comprendre pourquoi il est complet, le bloquer ou le débloquer.</p>';
-  return `<div class="card"><div class="row"><button class="btn small ghost" data-act="la_calnav" data-k="-1" aria-label="Mois précédent">‹</button><b style="text-transform:capitalize">${ymLabel(cal.ym)}</b><button class="btn small ghost" data-act="la_calnav" data-k="1" aria-label="Mois suivant">›</button></div>
+  return `${dispoCard(LIVE.data || {})}<h3>Le mois, jour par jour</h3><div class="card"><div class="row"><button class="btn small ghost" data-act="la_calnav" data-k="-1" aria-label="Mois précédent">‹</button><b style="text-transform:capitalize">${ymLabel(cal.ym)}</b><button class="btn small ghost" data-act="la_calnav" data-k="1" aria-label="Mois suivant">›</button></div>
     ${cal.err ? `<p class="err">${esc(cal.err)}</p>` : ''}${cal.loading && !days.length ? '<p class="muted" role="status">Chargement…</p>' : ''}${grid}${days.length ? legend : ''}</div>${days.length ? panel : ''}
     ${agendaCard()}
     ${days.length ? `<h3>Image pour vos stories</h3><div class="card"><p class="muted">Vos disponibilités du mois, au format story (1080 × 1920). L’image se met à jour à chaque réservation ou jour bloqué : téléchargez-la de nouveau pour la republier. Aucun nom de cliente n’y figure.</p>
       ${cal.img ? `<img src="${cal.img}" alt="Aperçu de l’image des disponibilités de ${esc(ymLabel(cal.ym))}" style="width:min(100%,260px);display:block;margin:10px auto;border-radius:16px;border:1.5px solid var(--ink)">` : ''}
+      <p class="muted" style="font-size:14px;margin:6px 0 12px">Trois repères, sans parler d’une coiffure précise : <b>disponible</b>, <b>dernières places</b> (il reste moins d’un tiers de votre journée) et <b>complet ou fermé</b>. Le calcul suit vos horaires d’ouverture et de fermeture.</p>
       <button class="btn" data-act="la_calsave">Télécharger l’image</button><button class="btn ghost" style="margin-top:10px" data-act="la_calrefresh">Actualiser</button>
       <p class="hint">Sur téléphone, le bouton ouvre le partage : choisissez « Enregistrer l’image » ou directement Instagram.</p></div>` : ''}`;
 }
@@ -2349,8 +2422,12 @@ Object.assign(ACT, {
     liveAdminPost({ action: 'hair_add', variantId: v, label, texture: val('la-hnt-' + v).trim(), price, unit: val('la-hnu-' + v), suggested: val('la-hng-' + v), scope: sc }, sc === 'one' ? 'Mèches ajoutées à ce modèle' : 'Mèches ajoutées aux modèles choisis'); return 'stop'; },
   la_hairsave(el) { LIVE.hairOpen = el.dataset.v; const l = val('la-hl-' + el.dataset.id).trim(); if (!l) { flash('Indiquez le type de mèches'); return 'stop'; } liveAdminPost({ action: 'hair_save', id: el.dataset.id, label: l, price: val('la-hp-' + el.dataset.id), suggested: val('la-hs-' + el.dataset.id), texture: val('la-ht-' + el.dataset.id) }, 'Mèches enregistrées'); return 'stop'; },
   la_hairdel(el) { LIVE.hairOpen = el.dataset.v; const k = 'lh:' + el.dataset.id; if (S.delArm !== k) { S.delArm = k; return 'keep'; } S.delArm = ''; liveAdminPost({ action: 'hair_delete', id: el.dataset.id }, 'Mèches retirées de ce modèle'); return 'stop'; },
-  la_manopen(el) { LIVE.man = LIVE.man && !el.dataset.d ? null : { date: el.dataset.d || '' }; if (el.dataset.d) { LIVE.tab = 'plan'; LIVE.planSeg = 'next'; } return 'keep'; },
+  la_manopen(el) { const addM = (t, n) => { const m = +t.slice(0, 2) * 60 + +t.slice(3) + n; return m >= 1440 ? '' : String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); };
+    LIVE.man = LIVE.man && !el.dataset.d ? null : { date: el.dataset.d || '', time: el.dataset.t || '', end: el.dataset.t && +el.dataset.n ? addM(el.dataset.t, +el.dataset.n) : '', variantId: el.dataset.v || '' }; if (el.dataset.d) { LIVE.tab = 'plan'; LIVE.planSeg = 'next'; } return 'keep'; },
   la_manclose() { LIVE.man = null; return 'keep'; },
+  la_dispomore() { LIVE.dispoMore = !LIVE.dispoMore; return 'keep'; },
+  la_dispocopy() { const t = dispoText(LIVE.data || {}); LIVE.dispoCopy = true; (async () => { let ok = false; try { await navigator.clipboard.writeText(t); ok = true; } catch (e) {} S.toast = ok ? 'Message copié : collez-le dans votre conversation' : 'Sélectionnez le texte ci-dessous pour le copier'; render(); })(); return 'stop'; },
+  la_dispoimg() { const D = LIVE.dispo; if (!D || !D.days) return 'stop'; (async () => { shareCanvas(await drawSlots(D, dispoName(LIVE.data || {})), 'creneaux-' + D.today + '.png'); })(); return 'stop'; },
   la_manupd(el) { const id = el.dataset.id; LIVE.mdOpen = null; liveAdminPost({ action: 'manual_update', id, size: val('la-usz-' + id), length: val('la-uln-' + id), hair: val('la-uh-' + id), price: val('la-up-' + id), note: val('la-un-' + id).trim() }, 'Détails du rendez-vous enregistrés'); return 'stop'; },
   la_bilanym(el) { if (el.dataset.ym) LIVE.bilanYm = el.dataset.ym; return 'keep'; },
   la_bilanclose() { LIVE.tab = 'plan'; LIVE.planSeg = 'todo'; return 'keep'; },
@@ -2364,7 +2441,7 @@ Object.assign(ACT, {
     el.disabled = true; (async () => { let ok = false; try { const r = await fetch(API('admin'), { method: 'POST', headers: hdrs(), body: JSON.stringify({ action: 'manual_booking', ...f }) }); const j = await r.json(); ok = r.ok;
         if (r.ok) { LIVE.man = null; LIVE.planSeg = new Date(f.date + 'T' + f.time).getTime() < Date.now() ? 'todo' : 'next'; S.toast = 'Rendez-vous noté · ' + (j.when || '') + (j.mailed === true ? ' · récapitulatif et conditions envoyés par e-mail' : j.mailed === false ? ' · mais l’e-mail n’a pas pu partir' : ''); } else LIVE.man.err = j.error || 'Enregistrement impossible.'; }
       catch (x) { LIVE.man.err = 'Connexion impossible.'; }
-      if (ok) { await liveAdminLoad(); if (LIVE.cal) loadCal(LIVE.cal.ym); } else render(); })(); return 'stop'; },
+      if (ok) { LIVE.dispo = null; LIVE.stats = null; await liveAdminLoad(); if (LIVE.cal) loadCal(LIVE.cal.ym); } else render(); })(); return 'stop'; },
   la_timeoff() { const d = val('la-off'); if (!d) { S.toast = 'Choisissez un jour'; return 'keep'; } liveAdminPost({ action: 'timeoff', date: d }, 'Journée bloquée'); return 'stop'; },
 });
 
@@ -2392,6 +2469,7 @@ document.addEventListener('input',e=>{
   if(a==='lenother'){S.b.lengthOther=t.value;const pos=t.selectionStart;render();refocus('lo',pos)}
   if(a==='bundles'){S.b.bundles=t.value;updateNext()}
   if(a==='hcolor'){S.b.hairColor=t.value;updateNext();return}
+  if(a==='la_disposel'){LIVE.dispoSel=t.value;LIVE.dispoCopy=false;render();return}
   if(a==='gqty'){const m=S.b.sel[t.dataset.g]||(S.b.sel[t.dataset.g]={});m[t.dataset.id]=Math.max(0,Math.round(+t.value||0));updateNext()}
 });
 document.addEventListener('change',async e=>{

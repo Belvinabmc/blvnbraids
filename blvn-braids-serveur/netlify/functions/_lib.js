@@ -453,6 +453,46 @@ async function mailCollab(b) {
 <p>Un empêchement ou une question ? Répondez simplement à cet e-mail, ou écrivez-nous sur Instagram @blvn_braids.</p><p>À très vite,<br>Blvn Braids</p>`),
     text: `Votre rendez-vous collab avec Blvn Braids\n${rows.map(r => r.join(' : ')).join('\n')}\n\nConditions : cheveux impérativement propres (lavés) ; vous acceptez d’être filmé(e) et photographié(e) pendant la prestation ; vous acceptez que ces images soient publiées sur les réseaux de Blvn Braids (@blvn_braids).\nPour accepter : ${collabLink(b.id)}` }));
 }
+/* ---------- Disponibilités restantes : heures libres et places pour une coiffure d’une durée donnée ----------
+   Même règles que le site (horaires, rendez-vous pris ou en cours de paiement, blocages, marge entre deux rendez-vous).
+   starts = ce que la gérante peut encore noter elle-même (à partir de maintenant) ; pub = ce qu’une cliente peut réserver sur le site (délai minimum respecté). */
+async function freeOverview(durationMin, set, daysAhead = 62) {
+  const dur = Math.max(15, Math.min(900, Math.round(+durationMin || 180))), m = set.margins, now = Date.now(), minStart = now + m.min_notice_hours * 3600000, maxStart = now + m.max_days_ahead * 86400000;
+  await q("UPDATE bookings SET status='expired' WHERE status='held' AND hold_expires_at < now()");
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(now));
+  const first = parisDate(today, '00:00'), [Y, M, D] = today.split('-').map(Number);
+  const dates = []; for (let i = 0; i < daysAhead; i++) dates.push(new Date(Date.UTC(Y, M - 1, D + i, 12)).toISOString().slice(0, 10));
+  const last = new Date(parisDate(dates[dates.length - 1], '23:59').getTime() + 60000);
+  const [hours, busy, off] = await Promise.all([
+    q('SELECT weekday, starts_at, ends_at FROM working_hours ORDER BY starts_at'),
+    q("SELECT starts_at, ends_at FROM bookings WHERE status IN ('held','confirmed') AND ends_at > $1 AND starts_at < $2 ORDER BY starts_at", [first, last]),
+    q('SELECT lower(during) AS a, upper(during) AS b FROM time_off WHERE during && tstzrange($1,$2)', [first, last]),
+  ]);
+  const T = x => new Date(x).getTime(), WDS = { Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6, Sun: 7 }, hm = t => new Intl.DateTimeFormat('fr-FR', { timeZone: TZ, hour: '2-digit', minute: '2-digit' }).format(new Date(t));
+  const B = busy.rows.map(b => [T(b.starts_at), T(b.ends_at)]), O = off.rows.map(o => [T(o.a), T(o.b)]), step = m.slot_step_min * 60000, need = (dur + m.buffer_min) * 60000, len = dur * 60000;
+  /* Vue générale pour les clientes, sans parler d’une coiffure : les plages encore libres entre l’ouverture et la fermeture.
+     Une plage ne compte que si la coiffure la plus courte du site y tient (même règle que le calendrier). */
+  const m0 = (await q('SELECT MIN(base_duration_min) AS d FROM service_variants WHERE is_visible AND base_duration_min IS NOT NULL').catch(() => ({ rows: [{}] }))).rows[0];
+  const base = Math.max(30, Math.min(180, (m0 && m0.d) || 60)), Q = 900000;
+  const days = dates.map(ymd => { const ds = parisDate(ymd, '00:00').getTime();
+    const WD = WDS[new Intl.DateTimeFormat('en-GB', { timeZone: TZ, weekday: 'short' }).format(new Date(ds + 43200000))], hs = hours.rows.filter(h => h.weekday === WD);
+    if (!hs.length) return { date: ymd, weekday: WD, closed: true, freeMin: 0, places: 0, starts: [], pub: [], openMin: 0, windows: [], level: 'closed' };
+    let openMin = 0; const windows = [];
+    for (const h of hs) { const open = parisDate(ymd, h.starts_at.slice(0, 5)).getTime(), close = parisDate(ymd, h.ends_at.slice(0, 5)).getTime(); openMin += Math.round((close - open) / 60000);
+      let a = null; const push = z => { if (a != null && z - a >= base * 60000 && a <= maxStart) windows.push([a, z]); a = null; };
+      for (let t = open; t < close; t += Q) { const e = Math.min(close, t + Q), ok = t >= minStart && !B.some(b => b[0] < e && b[1] > t) && !O.some(o => o[0] < e && o[1] > t); if (ok) { if (a == null) a = t; } else push(t); }
+      push(close); }
+    const winMin = windows.reduce((t, w) => t + (w[1] - w[0]) / 60000, 0), level = !windows.length ? 'full' : winMin <= openMin / 3 ? 'few' : 'free';
+    let freeMin = 0; const st = [], pub = [];
+    for (const h of hs) { const open = parisDate(ymd, h.starts_at.slice(0, 5)).getTime(), close = parisDate(ymd, h.ends_at.slice(0, 5)).getTime();
+      for (let t = open; t < close; t += 900000) { const e = Math.min(close, t + 900000); if (e <= now) continue; if (!B.some(b => b[0] < e && b[1] > t) && !O.some(o => o[0] < e && o[1] > t)) freeMin += Math.round((e - Math.max(t, now)) / 60000); }
+      for (let t = open; t + len <= close; t += step) { if (t < now) continue; if (B.some(b => b[0] < t + need && b[1] > t) || O.some(o => o[0] < t + len && o[1] > t)) continue; st.push(t); if (t >= minStart && t <= maxStart) pub.push(t); } }
+    let places = 0, nextOk = 0; for (const t of st) if (t >= nextOk) { places++; nextOk = t + need; }   // combien de coiffures de cette durée tiennent dans la journée, l’une après l’autre
+    let pubPlaces = 0; nextOk = 0; for (const t of pub) if (t >= nextOk) { pubPlaces++; nextOk = t + need; }   // la même chose, vue par une cliente sur le site
+    return { date: ymd, weekday: WD, closed: false, freeMin, places, pubPlaces, starts: st.map(hm), pub: pub.map(hm), openMin, windows: windows.map(w => [hm(w[0]), hm(w[1])]), level };
+  });
+  return { today, duration: dur, buffer: m.buffer_min, notice: m.min_notice_hours, days };
+}
 /* ---------- Bilan mensuel (chiffre d’affaires, rendez-vous, collabs…) ---------- */
 const parisYM = d => new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(d)).slice(0, 7);
 const ymAdd = (ym, n) => { let [y, m] = ym.split('-').map(Number); m += n; while (m < 1) { m += 12; y--; } while (m > 12) { m -= 12; y++; } return `${y}-${String(m).padStart(2, '0')}`; };
@@ -669,4 +709,4 @@ async function tooMany(bucket, max, minutes, record = true) {
   } catch (e) { console.error('rate', e); return false; }   // en cas de souci technique, on ne bloque pas le site
 }
 
-module.exports = { SIZES, LENGTHS, manualSummary, monthlyStats, monthlyReport, mailCollabAccepted, collabToken, collabLink, collabRows, COLLAB_TERMS, mailCollab, hairOf, mailThanks, ENV, q, json, bad, eur, dur, esc, settings, catalog, price, availability, parisDate, fmtWhen, stripe, verifyStripeSignature, sendMail, mailBookingConfirmed, mailRequest, mailReminder, isAdmin, clientIp, tooMany, crypto, layout, rowsHtml, quoteToken, quoteLink, ensureSite, parseImage, monthCalendar, notify, vapid, confirmBooking, abandonBooking, reconcile, sameClientAt, icalToken, icalUrl, icalFeed, adminReminders, sameSecret, checkPromo, promoUsed, promoLabel, issueCodesOnComplete, basePriceOf, cancelBooking, cancelToken, cancelLink, PROMO_MIN, PROMO_RULE };
+module.exports = { freeOverview, SIZES, LENGTHS, manualSummary, monthlyStats, monthlyReport, mailCollabAccepted, collabToken, collabLink, collabRows, COLLAB_TERMS, mailCollab, hairOf, mailThanks, ENV, q, json, bad, eur, dur, esc, settings, catalog, price, availability, parisDate, fmtWhen, stripe, verifyStripeSignature, sendMail, mailBookingConfirmed, mailRequest, mailReminder, isAdmin, clientIp, tooMany, crypto, layout, rowsHtml, quoteToken, quoteLink, ensureSite, parseImage, monthCalendar, notify, vapid, confirmBooking, abandonBooking, reconcile, sameClientAt, icalToken, icalUrl, icalFeed, adminReminders, sameSecret, checkPromo, promoUsed, promoLabel, issueCodesOnComplete, basePriceOf, cancelBooking, cancelToken, cancelLink, PROMO_MIN, PROMO_RULE };
