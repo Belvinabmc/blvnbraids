@@ -45,10 +45,22 @@ async function settings() {
 }
 
 /* ---------- Catalogue (forme attendue par le site) ---------- */
+/* Grille d’un modèle : ce que chaque grosseur / longueur ajoute au prix (centimes) et au temps (minutes).
+   Ordre de priorité : réglage propre au modèle, puis grille de sa famille, puis anciens suppléments de la prestation (prix seulement). */
+const gridKey = (serviceId, grp) => serviceId + '|' + (grp || '');
+function gridFor(rows, serviceId, v, sizeSupp, lengthSupp) {
+  const out = { size: {}, length: {} }, gk = gridKey(serviceId, v.grp);
+  for (const [k, p] of Object.entries(sizeSupp || {})) if (p != null) out.size[k] = { p, d: 0 };
+  for (const [k, p] of Object.entries(lengthSupp || {})) if (p != null) out.length[k] = { p, d: 0 };
+  for (const sc of ['group', 'variant']) for (const r of rows) if (r.scope === sc && r.scope_id === (sc === 'group' ? gk : v.id) && out[r.kind] && r.price_cents != null) out[r.kind][r.k] = { p: r.price_cents, d: r.extra_min || 0, own: sc === 'variant' || undefined };
+  return out;
+}
 async function catalog() {
   await ensureSite();
   const vph = await q('SELECT variant_id, extract(epoch from updated_at)::bigint AS t FROM site_variant_photos');
   const vhair = await q('SELECT id, variant_id, label, texture, price_cents, unit_label, suggested FROM site_variant_hair ORDER BY sort_order, created_at');   // mèches fournies, prix propres à chaque modèle
+  const grid = await q('SELECT scope, scope_id, kind, k, price_cents, extra_min FROM site_grid');
+  const ometa = Object.fromEntries((await q('SELECT option_id, ask, own_ok FROM site_option_meta')).rows.map(r => [r.option_id, r]));   // suppléments : précision demandée à la cliente, et « elle peut apporter les siens »   // grille de prix et de temps : par famille, avec exceptions par modèle
   const [cats, svcs, vars, rules, hair, groups, opts, media, pol] = await Promise.all([
     q('SELECT * FROM service_categories ORDER BY sort_order'),
     q('SELECT * FROM services ORDER BY sort_order'),
@@ -61,18 +73,20 @@ async function catalog() {
     q("SELECT kind, body FROM policy_versions WHERE published_at IS NOT NULL ORDER BY version DESC"),
   ]);
   const photoOf = (kind, id) => kind === 'service' ? ((media.rows.find(m => m.service_id === id) || {}).storage_path || null) : null;
+  /* Mèches incluses ou non, par prestation : 'no' = non incluses (le plus courant), 'incl' = incluses dans le prix, 'na' = pas de mèches */
+  const hmodes = await q("SELECT value FROM public_settings WHERE key='hair_modes'").then(r => ((r.rows || [])[0] || {}).value || {}).catch(() => ({}));
   const services = svcs.rows.map(s => {
     const cat = cats.rows.find(c => c.id === s.category_id) || {};
     const sizeSupp = {}, lengthSupp = {};
     rules.rows.filter(r => r.service_id === s.id).forEach(r => { if (r.kind === 'size') sizeSupp[r.size] = r.supplement_cents; if (r.kind === 'length') lengthSupp[r.length] = r.supplement_cents; });
     return {
-      id: s.id, cat: cat.slug, catLabel: cat.label, name: s.name, tpl: s.menu_template || 'coiffure', visible: s.is_visible, photo: photoOf('service', s.id),
+      id: s.id, hairMode: ['no', 'incl', 'na'].includes(hmodes[s.id]) ? hmodes[s.id] : '', cat: cat.slug, catLabel: cat.label, name: s.name, tpl: s.menu_template || 'coiffure', visible: s.is_visible, photo: photoOf('service', s.id),
       refSize: s.reference_size, refLength: s.reference_length, sizeSupp, lengthSupp, home: s.home_allowed,
       hair: s.hair_enabled ? { perBundle: s.hair_pricing === 'per_bundle', types: hair.rows.filter(h => h.service_id === s.id).map(h => ({ id: h.id, l: h.label, p: h.price_cents, d: h.extra_duration_min || 0 })) } : null,
-      variants: vars.rows.filter(v => v.service_id === s.id).map(v => ({ id: v.id, g: v.grp, l: v.label, p: v.base_price_cents, d: v.base_duration_min, askSize: v.asks_size, askLen: v.asks_length, refSize: v.reference_size, refLen: v.reference_length, quote: v.base_price_cents == null, from: v.is_from_price, hidden: !v.is_visible, photo: (r => r ? `/api/media?v=${v.id}&t=${r.t}` : null)(vph.rows.find(x => x.variant_id === v.id)),
+      variants: vars.rows.filter(v => v.service_id === s.id).map(v => ({ grid: gridFor(grid.rows, s.id, v, sizeSupp, lengthSupp), id: v.id, g: v.grp, l: v.label, p: v.base_price_cents, d: v.base_duration_min, askSize: v.asks_size, askLen: v.asks_length, refSize: v.reference_size, refLen: v.reference_length, quote: v.base_price_cents == null, from: v.is_from_price, hidden: !v.is_visible, photo: (r => r ? `/api/media?v=${v.id}&t=${r.t}` : null)(vph.rows.find(x => x.variant_id === v.id)),
         hair: (t => t.length ? { types: t } : null)(vhair.rows.filter(h => h.variant_id === v.id).map(h => ({ id: h.id, l: h.label, tx: h.texture || '', p: h.price_cents, unit: h.unit_label || '', sug: h.suggested || null, d: 0 }))) })),
       groups: groups.rows.filter(g => g.service_id === s.id).map(g => ({ id: g.id, l: g.label, kind: g.kind, required: g.required, hidden: !g.is_visible, scope: g.scope || { mode: 'all', ids: [] }, cond: g.cond, price: g.price_cents, unit: g.unit_label || '', min: g.min_value ?? '', max: g.max_value ?? '', ph: g.placeholder || '',
-        items: opts.rows.filter(o => o.group_id === g.id).map(o => ({ id: o.id, l: o.label, p: o.price_cents, d: o.extra_duration_min || 0, unit: o.kind === 'per_unit' ? (o.unit_label || '') : '', only: (o.allowed_variant_groups || []).join('|'), hidden: !o.is_visible, photo: photoOf('option', o.id) })) })),
+        items: opts.rows.filter(o => o.group_id === g.id).map(o => ({ id: o.id, l: o.label, p: o.price_cents, d: o.extra_duration_min || 0, unit: o.kind === 'per_unit' ? (o.unit_label || '') : '', only: (o.allowed_variant_groups || []).join('|'), hidden: !o.is_visible, photo: photoOf('option', o.id), ask: (ometa[o.id] || {}).ask || '', own: !!(ometa[o.id] || {}).own_ok })) })),
     };
   });
   const categories = cats.rows.map(c => ({ id: c.slug, label: c.label, active: c.is_visible }));
@@ -93,11 +107,12 @@ function visGroups(s, v, sel) {
   return s.groups.filter(g => vis(g));
 }
 /* Mèches proposées pour un modèle : celles réglées sur le modèle lui-même, sinon celles de la prestation */
-const hairOf = (s, v) => (v && v.hair && v.hair.types.length) ? { ...v.hair, byVariant: true } : (s.hair || null);
+const hairOf = (s, v) => (s.hairMode === 'incl' || s.hairMode === 'na') ? null : (v && v.hair && v.hair.types.length) ? { ...v.hair, byVariant: true } : (s.hair || null);
 function price(s, v, ans, set) {
   const lines = [[`${s.name} · ${v.l}`, v.p]]; let extra = 0; const summary = [];
-  if (v.askSize && ans.size) { const rf = v.refSize || s.refSize || null; if (ans.size !== rf) lines.push(['Grosseur · ' + (SIZES[ans.size] || ans.size), rf ? (s.sizeSupp[ans.size] ?? null) : null]); summary.push('Grosseur : ' + (SIZES[ans.size] || ans.size)); }
-  if (v.askLen && ans.length) { const rf = v.refLen || s.refLength || null; const other = ans.length === 'other'; lines.push(...(ans.length !== rf ? [['Longueur · ' + (other ? 'autre (' + (ans.lengthOther || 'à préciser') + ')' : LENGTHS[ans.length]), (other || !rf) ? null : (s.lengthSupp[ans.length] ?? null)]] : [])); summary.push('Longueur : ' + (other ? ans.lengthOther : LENGTHS[ans.length])); }
+  const G = v.grid || { size: Object.fromEntries(Object.entries(s.sizeSupp || {}).map(([k, p]) => [k, { p, d: 0 }])), length: Object.fromEntries(Object.entries(s.lengthSupp || {}).map(([k, p]) => [k, { p, d: 0 }])) };
+  if (v.askSize && ans.size) { const rf = v.refSize || s.refSize || null, e = G.size[ans.size]; if (ans.size !== rf) { lines.push(['Grosseur · ' + (SIZES[ans.size] || ans.size), rf && e && e.p != null ? e.p : null]); if (rf && e) extra += e.d || 0; } summary.push('Grosseur : ' + (SIZES[ans.size] || ans.size)); }
+  if (v.askLen && ans.length) { const rf = v.refLen || s.refLength || null, other = ans.length === 'other', e = G.length[ans.length]; if (ans.length !== rf) { lines.push(['Longueur · ' + (other ? 'autre (' + (ans.lengthOther || 'à préciser') + ')' : LENGTHS[ans.length]), (other || !rf || !e || e.p == null) ? null : e.p]); if (!other && rf && e) extra += e.d || 0; } summary.push('Longueur : ' + (other ? ans.lengthOther : LENGTHS[ans.length])); }
   let hairTypeId = null, bundles = null; const H = hairOf(s, v);
   if (H) {
     if (ans.own) summary.push('Mèches : apportées par la cliente');
@@ -108,14 +123,24 @@ function price(s, v, ans, set) {
       const col = String(ans.hairColor || '').replace(/\s+/g, ' ').trim().slice(0, 120); if (col) summary.push('Couleur des mèches : ' + col); } }
   }
   const sel = ans.sel || {}; const missing = [];
+  if (s.hairMode === 'incl') { const col = String(ans.hairColor || '').replace(/\s+/g, ' ').trim().slice(0, 120); summary.push('Mèches : incluses dans le prix' + (col ? ' · couleur : ' + col : '')); if (!col) missing.push('couleur des mèches'); }
+  else if (!H && s.hairMode === 'no') summary.push('Mèches : non incluses, la cliente les apporte');
+  /* Supplément choisi : offert (0 €), apporté par la cliente (0 €), et précision demandée (couleur, type…) */
+  const det = ans.det || {}, ownA = ans.ownAcc || {}, notes = [];
+  const acc = (x, label, amount) => { const mine = !!(x.own && ownA[x.id]), d = String(det[x.id] || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+    lines.push([label + (mine ? ' (vous les apportez)' : amount === 0 ? ' (offert)' : ''), mine ? 0 : amount]);
+    if (mine) notes.push(`${x.l} : apporté par la cliente${d ? ' · ' + d : ''}`);
+    else if (d) notes.push(`${x.l} · précision : ${d}`);
+    else if (x.ask) missing.push('précision pour « ' + x.l + ' »'); };
   for (const g of visGroups(s, v, sel)) {
     const a = sel[g.id]; const items = g.items.filter(x => !x.hidden && okItem(x, v));
-    if (g.kind === 'single') { const x = items.find(i => i.id === a); if (x) { lines.push([`${g.l} · ${x.l}`, x.p]); extra += x.d || 0; summary.push(`${g.l} : ${x.l}`); } else if (g.required && items.length) missing.push(g.l); }
-    else if (g.kind === 'multi') { const m = a || {}; const chosen = items.filter(x => +m[x.id] > 0); chosen.forEach(x => { const n = +m[x.id]; lines.push([x.unit ? `${x.l} (${n} ${x.unit})` : x.l, x.p == null ? null : x.p * n]); extra += (x.d || 0) * n; }); if (chosen.length) summary.push(`${g.l} : ${chosen.map(x => x.l).join(', ')}`); else if (g.required && items.length) missing.push(g.l); }
+    if (g.kind === 'single') { const x = items.find(i => i.id === a); if (x) { if (x.ask || x.own) acc(x, `${g.l} · ${x.l}`, x.p); else lines.push([`${g.l} · ${x.l}`, x.p]); extra += x.d || 0; summary.push(`${g.l} : ${x.l}`); } else if (g.required && items.length) missing.push(g.l); }
+    else if (g.kind === 'multi') { const m = a || {}; const chosen = items.filter(x => +m[x.id] > 0); chosen.forEach(x => { const n = +m[x.id]; acc(x, x.unit ? `${x.l} (${n} ${x.unit}${n > 1 && !/s$/.test(x.unit) ? 's' : ''})` : x.l, x.p == null ? null : x.p * n); extra += (x.d || 0) * n; }); if (chosen.length) summary.push(`${g.l} : ${chosen.map(x => x.l).join(', ')}`); else if (g.required && items.length) missing.push(g.l); }
     else if (g.kind === 'yesno') { if (a === 'yes' || a === 'no') { if (a === 'yes' && g.price != null) lines.push([`${g.l} · Oui`, g.price]); summary.push(`${g.l} : ${a === 'yes' ? 'Oui' : 'Non'}`); } else if (g.required) missing.push(g.l); }
     else if (g.kind === 'number') { const n = Math.round(+a); const ok = a !== '' && a != null && Number.isFinite(n) && n >= (+g.min || 0) && (g.max === '' || g.max == null || n <= +g.max); if (ok) { if (g.price != null && n > 0) lines.push([`${g.l} (${n}${g.unit ? ' ' + g.unit : ''})`, g.price * n]); summary.push(`${g.l} : ${n}${g.unit ? ' ' + g.unit : ''}`); } else if (g.required || (a !== '' && a != null)) missing.push(g.l); }
     else if (g.kind === 'text') { if ((a || '').trim()) summary.push(`${g.l} : ${String(a).trim().slice(0, 400)}`); else if (g.required) missing.push(g.l); }
     else if (g.kind === 'photo') { if (a) summary.push(`${g.l} : photo jointe`); else if (g.required) missing.push(g.l); }
+    summary.push(...notes.splice(0));
   }
   let travel = null;
   if (ans.home) { const d = String(ans.postcode || '').slice(0, 2); travel = set.travelFees[d] ?? null; lines.push(['Frais de déplacement', travel]); }
@@ -623,8 +648,8 @@ async function mailBookingConfirmed(b) {
   const priced = (sn.lines || []).filter(x => x && x[1] != null);
   const breakdown = priced.length > 1 ? `<p style="margin:16px 0 6px;color:#555">Détail du tarif</p>${rowsHtml(priced.map((x, i) => [(i && /^(Grosseur|Longueur) · /.test(x[0]) ? 'Supplément ' + x[0].charAt(0).toLowerCase() + x[0].slice(1) : x[0]), eur(x[1])]))}` : '';
   await sendMail({ to: b.contact_email, subject: `Rendez-vous confirmé · ${fmtWhen(new Date(b.starts_at))}`,
-    html: layout('Votre rendez-vous est confirmé', `<p>Bonjour ${esc(b.client_name || '')},</p><p>Merci pour votre réservation. Voici le récapitulatif :</p>${rowsHtml(rows)}${breakdown}${details}<div style="margin:20px 0 0;padding:14px 18px;background:#fdf1e1;border-radius:14px"><p style="margin:0 0 6px"><b>Les consignes que vous avez acceptées</b></p><ul style="margin:0;padding-left:18px"><li>Venez avec les cheveux <b>impérativement propres</b> (lavés).</li><li>Le démêlage préalable n’est pas obligatoire.</li></ul></div><p>Vous recevrez un rappel la veille et 2 h avant.</p><p style="font-size:14px">Un empêchement ? <a href="${cancelLink(b.id)}" style="color:#1A1A1A"><b>Annuler mon rendez-vous</b></a>. Jusqu’à 24 h avant, votre acompte est remboursé automatiquement ; moins de 24 h avant, il est conservé.</p><div style="margin:22px 0;padding:18px 20px;border:1.5px solid #1A1A1A;border-radius:18px"><p style="margin:0 0 8px"><b>Vous avez une photo du modèle ?</b></p><p style="margin:0 0 14px">Envoyez-nous sur Instagram la <b>photo du modèle que vous voulez reproduire</b>, avec votre <b>prénom</b> : la coiffeuse saura exactement ce que vous souhaitez.</p><a href="https://ig.me/m/blvn_braids" style="display:inline-block;background:#1A1A1A;color:#FAFAFA;text-decoration:none;padding:12px 22px;border-radius:999px;font-weight:bold">Écrire sur Instagram</a><p style="margin:10px 0 0;font-size:13px;color:#555">Votre rendez-vous est déjà confirmé.</p></div><p><b>L’adresse</b> du rendez-vous vous est envoyée par message <b>la veille</b>.</p><p>Pour toute question, répondez simplement à cet e-mail.</p><p>À très vite,<br>Blvn Braids</p>`),
-    text: `Rendez-vous confirmé\n${rows.map(r => r.join(' : ')).join('\n')}\n${(sn.summary || []).join('\n')}\n\nConsignes acceptées : venez avec les cheveux impérativement propres (lavés). Le démêlage préalable n’est pas obligatoire.\n\nVous avez une photo du modèle ? Envoyez-nous sur Instagram (@blvn_braids, https://ig.me/m/blvn_braids) la photo du modèle que vous voulez reproduire, avec votre prénom. L’adresse du rendez-vous vous est envoyée par message la veille.` });
+    html: layout('Votre rendez-vous est confirmé', `<p>Bonjour ${esc(b.client_name || '')},</p><p>Merci pour votre réservation. Voici le récapitulatif :</p>${rowsHtml(rows)}${breakdown}${details}<div style="margin:20px 0 0;padding:14px 18px;background:#fdf1e1;border-radius:14px"><p style="margin:0 0 6px"><b>Les consignes que vous avez acceptées</b></p><ul style="margin:0;padding-left:18px"><li>Venez avec les cheveux <b>impérativement propres</b> (lavés).</li><li>Le démêlage préalable n’est pas obligatoire.</li></ul></div><p>Vous recevrez un rappel la veille et 2 h avant.</p><p style="font-size:14px">Un empêchement ? <a href="${cancelLink(b.id)}" style="color:#1A1A1A"><b>Annuler mon rendez-vous</b></a>. Jusqu’à 24 h avant, votre acompte est remboursé automatiquement ; moins de 24 h avant, il est conservé.</p><div style="margin:22px 0;padding:18px 20px;border:1.5px solid #1A1A1A;border-radius:18px"><p style="margin:0 0 8px"><b>Photo du modèle et des accessoires</b></p><p style="margin:0 0 14px">Envoyez-nous la <b>photo du modèle que vous voulez reproduire</b>, et celle des <b>accessoires choisis</b> (perles, bijoux, couleur exacte…), avec votre <b>prénom</b> : la coiffeuse saura exactement ce que vous souhaitez. Deux façons : <b>répondez à cet e-mail</b> en joignant vos photos, ou écrivez sur Instagram.</p><a href="https://ig.me/m/blvn_braids" style="display:inline-block;background:#1A1A1A;color:#FAFAFA;text-decoration:none;padding:12px 22px;border-radius:999px;font-weight:bold">Écrire sur Instagram</a><p style="margin:10px 0 0;font-size:13px;color:#555">Votre rendez-vous est déjà confirmé.</p></div><p><b>L’adresse</b> du rendez-vous vous est envoyée par message <b>la veille</b>.</p><p>Pour toute question, répondez simplement à cet e-mail.</p><p>À très vite,<br>Blvn Braids</p>`),
+    text: `Rendez-vous confirmé\n${rows.map(r => r.join(' : ')).join('\n')}\n${(sn.summary || []).join('\n')}\n\nConsignes acceptées : venez avec les cheveux impérativement propres (lavés). Le démêlage préalable n’est pas obligatoire.\n\nPhoto du modèle et des accessoires : envoyez-nous la photo du modèle que vous voulez reproduire, et celle des accessoires choisis (perles, bijoux, couleur exacte…), avec votre prénom. Deux façons : répondez à cet e-mail en joignant vos photos, ou écrivez sur Instagram (@blvn_braids, https://ig.me/m/blvn_braids). L’adresse du rendez-vous vous est envoyée par message la veille.` });
   if (ENV.adminEmail) await sendMail({ to: ENV.adminEmail, subject: `Nouvelle réservation · ${b.client_name} · ${fmtWhen(new Date(b.starts_at))}`,
     html: layout('Nouvelle réservation payée', rowsHtml([...rows, ['Cliente', b.client_name], ['E-mail', b.contact_email], ['Téléphone', b.contact_phone], ...(b.client_note ? [['Mot de la cliente', b.client_note]] : [])]) + ((sn.summary || []).length ? `<ul>${sn.summary.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '')),
     text: `Nouvelle réservation\n${rows.map(r => r.join(' : ')).join('\n')}\nCliente : ${b.client_name} ${b.contact_email} ${b.contact_phone}` });
@@ -685,6 +710,12 @@ const ensureSite = () => (siteReady ||= q(`
     unit_label text NOT NULL DEFAULT '', sort_order integer NOT NULL DEFAULT 0, created_at timestamptz NOT NULL DEFAULT now());
   CREATE INDEX IF NOT EXISTS site_variant_hair_idx ON site_variant_hair (variant_id, sort_order, created_at);
   ALTER TABLE site_variant_hair ADD COLUMN IF NOT EXISTS suggested integer;
+  CREATE TABLE IF NOT EXISTS site_grid (
+    scope text NOT NULL CHECK (scope IN ('group','variant')), scope_id text NOT NULL, kind text NOT NULL CHECK (kind IN ('size','length')), k text NOT NULL,
+    price_cents integer CHECK (price_cents >= 0), extra_min integer NOT NULL DEFAULT 0 CHECK (extra_min >= 0), PRIMARY KEY (scope, scope_id, kind, k));
+  ALTER TABLE site_grid ENABLE ROW LEVEL SECURITY;
+  CREATE TABLE IF NOT EXISTS site_option_meta (option_id uuid PRIMARY KEY, ask text NOT NULL DEFAULT '', own_ok boolean NOT NULL DEFAULT false);
+  ALTER TABLE site_option_meta ENABLE ROW LEVEL SECURITY;
   ALTER TABLE site_variant_hair ADD COLUMN IF NOT EXISTS texture text NOT NULL DEFAULT '';
   ALTER TABLE site_variant_hair ENABLE ROW LEVEL SECURITY;
   ALTER TABLE site_review_likes ENABLE ROW LEVEL SECURITY; ALTER TABLE site_review_replies ENABLE ROW LEVEL SECURITY;
@@ -709,4 +740,4 @@ async function tooMany(bucket, max, minutes, record = true) {
   } catch (e) { console.error('rate', e); return false; }   // en cas de souci technique, on ne bloque pas le site
 }
 
-module.exports = { freeOverview, SIZES, LENGTHS, manualSummary, monthlyStats, monthlyReport, mailCollabAccepted, collabToken, collabLink, collabRows, COLLAB_TERMS, mailCollab, hairOf, mailThanks, ENV, q, json, bad, eur, dur, esc, settings, catalog, price, availability, parisDate, fmtWhen, stripe, verifyStripeSignature, sendMail, mailBookingConfirmed, mailRequest, mailReminder, isAdmin, clientIp, tooMany, crypto, layout, rowsHtml, quoteToken, quoteLink, ensureSite, parseImage, monthCalendar, notify, vapid, confirmBooking, abandonBooking, reconcile, sameClientAt, icalToken, icalUrl, icalFeed, adminReminders, sameSecret, checkPromo, promoUsed, promoLabel, issueCodesOnComplete, basePriceOf, cancelBooking, cancelToken, cancelLink, PROMO_MIN, PROMO_RULE };
+module.exports = { gridKey, freeOverview, SIZES, LENGTHS, manualSummary, monthlyStats, monthlyReport, mailCollabAccepted, collabToken, collabLink, collabRows, COLLAB_TERMS, mailCollab, hairOf, mailThanks, ENV, q, json, bad, eur, dur, esc, settings, catalog, price, availability, parisDate, fmtWhen, stripe, verifyStripeSignature, sendMail, mailBookingConfirmed, mailRequest, mailReminder, isAdmin, clientIp, tooMany, crypto, layout, rowsHtml, quoteToken, quoteLink, ensureSite, parseImage, monthCalendar, notify, vapid, confirmBooking, abandonBooking, reconcile, sameClientAt, icalToken, icalUrl, icalFeed, adminReminders, sameSecret, checkPromo, promoUsed, promoLabel, issueCodesOnComplete, basePriceOf, cancelBooking, cancelToken, cancelLink, PROMO_MIN, PROMO_RULE };

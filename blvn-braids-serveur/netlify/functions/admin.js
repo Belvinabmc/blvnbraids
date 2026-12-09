@@ -30,7 +30,7 @@ exports.handler = async ev => {
         L.q("SELECT review_id, count(*)::int AS n, bool_or(voter = 'admin') AS mine FROM site_review_likes GROUP BY review_id"),
         L.q('SELECT id, review_id, author, comment, status, created_at FROM site_review_replies ORDER BY created_at'),
       ]);
-      return L.json(200, { bookings: bk.rows.map(b => ({ ...b, when: L.fmtWhen(new Date(b.starts_at)) })), requests: rq.rows.map(r => ({ ...r, when: r.desired_starts_at ? L.fmtWhen(new Date(r.desired_starts_at)) : null })), hours: wh.rows, gallery: gal.rows, reviews: rev.rows.map(r => { const k = likes.rows.find(x => x.review_id === r.id) || {}; return { ...r, likes: k.n || 0, liked: !!k.mine, replies: replies.rows.filter(x => x.review_id === r.id) }; }), promos: promos.rows, feedback: fbk.rows, ical: L.icalUrl(), reminder: set0.adminReminder, notice: set0.margins.min_notice_hours, services: cat.services.map(s => ({ id: s.id, name: s.name, cat: s.cat, visible: s.visible, hair: s.hair, sizeSupp: s.sizeSupp, lengthSupp: s.lengthSupp, groups: (s.groups || []).map(g => ({ id: g.id, l: g.l, kind: g.kind, price: g.price, unit: g.unit, hidden: g.hidden, items: (g.items || []).map(o => ({ id: o.id, l: o.l, p: o.p, d: o.d, unit: o.unit, hidden: o.hidden })) })) })), categories: cat.categories, variants: cat.services.flatMap(s => s.variants.map(v => ({ id: v.id, serviceId: s.id, service: s.name, group: v.g, label: v.l, price: v.p, duration: v.d, refSize: v.refSize, refLen: v.refLen, askSize: v.askSize, askLen: v.askLen, hidden: v.hidden, photo: v.photo, hair: v.hair ? v.hair.types : [] }))) });
+      return L.json(200, { bookings: bk.rows.map(b => ({ ...b, when: L.fmtWhen(new Date(b.starts_at)) })), requests: rq.rows.map(r => ({ ...r, when: r.desired_starts_at ? L.fmtWhen(new Date(r.desired_starts_at)) : null })), hours: wh.rows, gallery: gal.rows, reviews: rev.rows.map(r => { const k = likes.rows.find(x => x.review_id === r.id) || {}; return { ...r, likes: k.n || 0, liked: !!k.mine, replies: replies.rows.filter(x => x.review_id === r.id) }; }), promos: promos.rows, feedback: fbk.rows, ical: L.icalUrl(), reminder: set0.adminReminder, notice: set0.margins.min_notice_hours, services: cat.services.map(s => ({ id: s.id, name: s.name, cat: s.cat, visible: s.visible, hair: s.hair, sizeSupp: s.sizeSupp, lengthSupp: s.lengthSupp, groups: (s.groups || []).map(g => ({ id: g.id, l: g.l, kind: g.kind, price: g.price, unit: g.unit, hidden: g.hidden, items: (g.items || []).map(o => ({ id: o.id, l: o.l, p: o.p, d: o.d, unit: o.unit, hidden: o.hidden })) })) })), categories: cat.categories, variants: cat.services.flatMap(s => s.variants.map(v => ({ id: v.id, serviceId: s.id, service: s.name, group: v.g, label: v.l, price: v.p, duration: v.d, refSize: v.refSize, refLen: v.refLen, askSize: v.askSize, askLen: v.askLen, hidden: v.hidden, photo: v.photo, hair: v.hair ? v.hair.types : [], grid: v.grid }))), grids: (await L.q("SELECT scope_id, kind, k, price_cents, extra_min FROM site_grid WHERE scope='group'")).rows });
     }
     const b = JSON.parse(ev.body || '{}');
     if (b.action === 'cancel') {
@@ -191,9 +191,42 @@ exports.handler = async ev => {
         [cur.id, total, note || null, JSON.stringify({ size, length, hair, note, summary: L.manualSummary({ size, length, hair }), lines })]);
       return L.json(200, { ok: true });
     }
+    if (b.action === 'booking_note') {   // note personnelle de la gérante sur n’importe quel rendez-vous (la cliente ne la voit pas)
+      if (!UUID.test(b.id || '')) return L.bad('Rendez-vous introuvable'); const note = String(b.note || '').trim().slice(0, 500);
+      await L.q("UPDATE bookings SET snapshot = COALESCE(snapshot,'{}'::jsonb) || jsonb_build_object('myNote', $2::text) WHERE id=$1", [b.id, note]); return L.json(200, { ok: true });
+    }
     if (b.action === 'manual_note') {   // corriger la note d’un rendez-vous
       if (!UUID.test(b.id || '')) return L.bad('Rendez-vous introuvable'); const note = String(b.note || '').trim().slice(0, 500);
       await L.q("UPDATE bookings SET client_note=$2, snapshot = COALESCE(snapshot,'{}'::jsonb) || jsonb_build_object('note', $2::text) WHERE id=$1", [b.id, note]); return L.json(200, { ok: true });
+    }
+    if (b.action === 'grid_save') {   // grille de prix et de temps : pour une famille, ou exception pour un modèle
+      let scope, scopeId;
+      if (b.scope === 'variant') { if (!UUID.test(b.variantId || '')) return L.bad('Modèle introuvable'); scope = 'variant'; scopeId = b.variantId; }
+      else { if (!UUID.test(b.serviceId || '')) return L.bad('Prestation introuvable'); scope = 'group'; scopeId = L.gridKey(b.serviceId, String(b.group || '')); }
+      const rows = [];
+      for (const r of (Array.isArray(b.rows) ? b.rows : []).slice(0, 40)) { const kind = r.kind === 'size' ? 'size' : r.kind === 'length' ? 'length' : null; if (!kind) continue;
+        if (!(kind === 'size' ? L.SIZES : L.LENGTHS)[r.k] || r.k === 'other') continue; if (r.price === '' || r.price == null) continue;
+        const p = Math.round(+r.price * 100), m = Math.round(+r.min || 0); if (!(p >= 0 && p <= 100000)) return L.bad('Un montant n’est pas valide'); if (!(m >= 0 && m <= 600)) return L.bad('Un temps n’est pas valide (en minutes)');
+        rows.push([kind, r.k, p, m]); }
+      await L.catalog();   // crée la table au besoin
+      await L.q('DELETE FROM site_grid WHERE scope=$1 AND scope_id=$2', [scope, scopeId]);
+      for (const [kind, k, p, m] of rows) await L.q('INSERT INTO site_grid (scope, scope_id, kind, k, price_cents, extra_min) VALUES ($1,$2,$3,$4,$5,$6)', [scope, scopeId, kind, k, p, m]);
+      return L.json(200, { ok: true, count: rows.length });
+    }
+    if (b.action === 'grid_copy') {   // reprendre la grille d’une famille sur une autre
+      if (!UUID.test(b.serviceId || '') || !UUID.test(b.toServiceId || '')) return L.bad('Famille introuvable');
+      const from = L.gridKey(b.serviceId, String(b.group || '')), to = L.gridKey(b.toServiceId, String(b.toGroup || '')); if (from === to) return L.bad('Choisissez une autre famille');
+      await L.catalog();
+      const src = (await L.q("SELECT kind, k, price_cents, extra_min FROM site_grid WHERE scope='group' AND scope_id=$1", [from])).rows; if (!src.length) return L.bad('Cette grille est vide : enregistrez-la d’abord');
+      await L.q("DELETE FROM site_grid WHERE scope='group' AND scope_id=$1", [to]);
+      for (const r of src) await L.q("INSERT INTO site_grid (scope, scope_id, kind, k, price_cents, extra_min) VALUES ('group',$1,$2,$3,$4,$5)", [to, r.kind, r.k, r.price_cents, r.extra_min]);
+      return L.json(200, { ok: true, count: src.length });
+    }
+    if (b.action === 'hair_mode') {   // mèches incluses ou non dans le prix de la prestation
+      const mode = ['no', 'incl', 'na'].includes(b.mode) ? b.mode : null; if (!mode) return L.bad('Choix invalide');
+      const svc = (await L.q('SELECT id FROM services WHERE id=$1', [b.serviceId])).rows[0]; if (!svc) return L.bad('Prestation introuvable', 404);
+      await L.q(`INSERT INTO public_settings (key, value) VALUES ('hair_modes', $1::jsonb) ON CONFLICT (key) DO UPDATE SET value = COALESCE(public_settings.value, '{}'::jsonb) || $1::jsonb`, [JSON.stringify({ [svc.id]: mode })]);
+      return L.json(200, { ok: true });
     }
     if (b.action === 'hair_add') {   // mèches fournies : prix propre à un modèle (ou à toute sa famille)
       const label = String(b.label || '').trim().slice(0, 60); if (!label) return L.bad('Indiquez la matière des mèches');
@@ -322,17 +355,20 @@ exports.handler = async ev => {
         const gl = String(b.groupLabel || '').trim().slice(0, 80) || 'Suppléments';
         gid = (await L.q(`INSERT INTO option_groups (service_id, slug, label, kind, required, sort_order, is_visible) VALUES ($1,$2,$3,'multi',false,(SELECT COALESCE(MAX(sort_order),0)+1 FROM option_groups WHERE service_id=$1),true) RETURNING id`, [svc.id, slugify(gl) + '-' + L.crypto.randomBytes(3).toString('hex'), gl])).rows[0].id;
       } else if (!(await L.q("SELECT 1 FROM option_groups WHERE id=$1 AND service_id=$2 AND kind IN ('multi','single')", [gid, svc.id])).rows[0]) return L.bad('Bloc introuvable');
-      await L.q(`INSERT INTO service_options (group_id, slug, label, kind, unit_label, price_cents, extra_duration_min, sort_order, is_visible) VALUES ($1,$2,$3,$4,$5,$6,$7,(SELECT COALESCE(MAX(sort_order),0)+1 FROM service_options WHERE group_id=$1),true)`,
+      const ins = await L.q(`INSERT INTO service_options (group_id, slug, label, kind, unit_label, price_cents, extra_duration_min, sort_order, is_visible) VALUES ($1,$2,$3,$4,$5,$6,$7,(SELECT COALESCE(MAX(sort_order),0)+1 FROM service_options WHERE group_id=$1),true) RETURNING id`,
         [gid, slugify(label) + '-' + L.crypto.randomBytes(3).toString('hex'), label, kind, unit, pc, dm]);
+      const ask = String(b.ask || '').replace(/\s+/g, ' ').trim().slice(0, 160), own = !!b.own, oid = ((ins.rows || [])[0] || {}).id;   // précision demandée à la cliente ; elle peut apporter les siens
+      if (oid && (ask || own)) await L.q('INSERT INTO site_option_meta (option_id, ask, own_ok) VALUES ($1,$2,$3) ON CONFLICT (option_id) DO UPDATE SET ask=EXCLUDED.ask, own_ok=EXCLUDED.own_ok', [oid, ask, own]);
       return L.json(200, { ok: true });
     }
-    if (b.action === 'option_delete') { await L.q('DELETE FROM service_options WHERE id=$1', [b.id]); await L.q('DELETE FROM option_groups g WHERE g.id=$1 AND NOT EXISTS (SELECT 1 FROM service_options o WHERE o.group_id=g.id)', [b.groupId || null]).catch(() => {}); return L.json(200, { ok: true }); }
+    if (b.action === 'option_delete') { await L.q('DELETE FROM service_options WHERE id=$1', [b.id]); await L.q('DELETE FROM site_option_meta WHERE option_id=$1', [b.id]).catch(() => {}); await L.q('DELETE FROM option_groups g WHERE g.id=$1 AND NOT EXISTS (SELECT 1 FROM service_options o WHERE o.group_id=g.id)', [b.groupId || null]).catch(() => {}); return L.json(200, { ok: true }); }
     if (b.action === 'options_save') {   // tarifs des options et suppléments (cases à cocher, quantités)
       const cents = v => v === '' || v == null ? null : Math.round(+v * 100), mins = v => v === '' || v == null ? null : Math.round(+v);
       for (const o of (b.options || []).slice(0, 200)) {
         const pc = cents(o.price), dm = mins(o.duration), lb = String(o.label || '').trim().slice(0, 120);
         if ((pc != null && !(pc >= 0)) || (dm != null && !(dm >= 0))) return L.bad('Prix ou durée invalide');
         await L.q('UPDATE service_options SET price_cents=$2, extra_duration_min=$3, label=COALESCE(NULLIF($4,\'\'), label), is_visible=$5 WHERE id=$1', [o.id, pc, dm, lb, o.visible !== false]);
+        if (o.ask !== undefined || o.own !== undefined) await L.q('INSERT INTO site_option_meta (option_id, ask, own_ok) VALUES ($1,$2,$3) ON CONFLICT (option_id) DO UPDATE SET ask=EXCLUDED.ask, own_ok=EXCLUDED.own_ok', [o.id, String(o.ask || '').replace(/\s+/g, ' ').trim().slice(0, 160), !!o.own]);
       }
       for (const g of (b.groups || []).slice(0, 100)) {
         const pc = cents(g.price); if (pc != null && !(pc >= 0)) return L.bad('Prix invalide');

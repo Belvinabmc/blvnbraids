@@ -450,7 +450,7 @@ const isEmail=s=>/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test((s||'').trim());
 const isPhone=s=>/^\+?[\d\s.\-()]+$/.test(s||'')&&(s||'').replace(/\D/g,'').length>=10;
 const slotKey=(d,t)=>d+'|'+t;
 const dayLabel=d=>new Date(d+'T12:00').toLocaleDateString('fr-FR',{weekday:'short',day:'numeric',month:'short'});
-const freshB=()=>({service:null,vi:null,sel:{},size:null,length:null,lengthOther:'',own:true,hairType:null,bundles:'',hairColor:'',name:'',email:'',phone:'',note:'',home:false,cp:'',date:null,slot:null,rules:false,cancel:false,pay:'cb'});
+const freshB=()=>({service:null,vi:null,sel:{},det:{},ownAcc:{},size:null,length:null,lengthOther:'',own:true,hairType:null,bundles:'',hairColor:'',name:'',email:'',phone:'',note:'',home:false,cp:'',date:null,slot:null,rules:false,cancel:false,pay:'cb'});
 
 const S = {
   view:'home', step:1, points:30, toast:'', done:null, openSv:new Set(), delArm:'', requests:[], zoom:'', phTarget:null, viewer:null, preview:false, gphTarget:null, saveErr:false, occupied:new Set(), condShown:new Set(), condNow:new Set(),
@@ -497,8 +497,8 @@ function pricing(){
   const s=svc(), v=vnt(), b=S.b; if(!s||!v) return {lines:[],total:0,deposit:0,pending:false,dur:null};
   const lines=[[vname(s,v), v.p]]; let extra=0;
   /* grosseur / longueur : ce qui est compris dans le prix du modèle n’ajoute aucune ligne ; sans référence définie, le montant reste à confirmer */
-  if(v.askSize && b.size){ const rf=v.refSize||s.refSize||null; if(b.size!==rf) lines.push(['Grosseur · '+lab(SIZES,b.size), rf?(s.sizeSupp[b.size]??null):null]); }
-  if(v.askLen && b.length){ const rf=v.refLen||s.refLength||null; if(b.length!==rf) lines.push(['Longueur · '+(b.length==='other'?'autre ('+(b.lengthOther||'à préciser')+')':lab(LENGTHS,b.length)), (b.length==='other'||!rf)?null:(s.lengthSupp[b.length]??null)]); }
+  if(v.askSize && b.size){ const rf=v.refSize||s.refSize||null, e=suppOf(s,v,'size',b.size); if(b.size!==rf){ lines.push(['Grosseur · '+lab(SIZES,b.size), rf&&e?e.p:null]); if(rf&&e) extra+=e.d||0; } }
+  if(v.askLen && b.length){ const rf=v.refLen||s.refLength||null, e=b.length==='other'?null:suppOf(s,v,'length',b.length); if(b.length!==rf){ lines.push(['Longueur · '+(b.length==='other'?'autre ('+(b.lengthOther||'à préciser')+')':lab(LENGTHS,b.length)), (b.length==='other'||!rf||!e)?null:e.p]); if(rf&&e) extra+=e.d||0; } }
   { const h=hairOf(s,v);
     if(h && !b.own && b.hairType){
       const t=h.types.find(x=>x.id===b.hairType);
@@ -512,8 +512,8 @@ function pricing(){
   }
   visGroups(s,v).forEach(g=>{
     const sel=b.sel[g.id];
-    if(g.kind==='single'){ const x=itemsOf(g,v).find(i=>i.id===sel); if(x){ lines.push([`${g.l} · ${x.l}`, x.p]); extra+=x.d||0; } }
-    else if(g.kind==='multi'){ const m=sel||{}; itemsOf(g,v).forEach(x=>{ const q=+m[x.id]||0; if(q>0){ lines.push([x.unit?`${x.l} (${q} ${x.unit})`:x.l, x.p==null?null:x.p*q]); extra+=(x.d||0)*q; } }); }
+    if(g.kind==='single'){ const x=itemsOf(g,v).find(i=>i.id===sel); if(x){ lines.push([`${g.l} · ${x.l}`, accMine(x)?0:x.p, accMine(x)?'Vous les apportez':(x.ask||x.own)&&x.p===0?'Offert':'']); extra+=x.d||0; } }
+    else if(g.kind==='multi'){ const m=sel||{}; itemsOf(g,v).forEach(x=>{ const q=+m[x.id]||0; if(q>0){ lines.push([x.unit?`${x.l} (${q} ${unitN(x.unit,q)})`:x.l, accMine(x)?0:x.p==null?null:x.p*q, accMine(x)?'Vous les apportez':x.p===0?'Offert':'']); extra+=(x.d||0)*q; } }); }
     else if(g.kind==='yesno'){ if(sel==='yes'&&g.price!=null) lines.push([`${g.l} · Oui`, g.price]); }
     else if(g.kind==='number'){ const q=Math.round(+sel||0); if(q>0&&g.price!=null) lines.push([`${g.l} (${q}${g.unit?' '+g.unit:''})`, g.price*q]); }
   });
@@ -522,12 +522,13 @@ function pricing(){
   const known=Math.max(0,lines.filter(l=>l[1]!=null).reduce((t,l)=>t+l[1],0));
   return {lines,total:known,deposit:Math.round(known*CFG.depositRate*100)/100,pending:lines.some(l=>l[1]==null)||(SITE_MODE&&v.d==null),dur:v.d==null?null:v.d+extra};
 }
+const accSum=(x,out)=>{ const d=accDet(x); if(accMine(x)) out.push(`${x.l} : vous les apportez${d?' · '+d:''}`); else if(d) out.push(`${x.l} · précision : ${d}`); };
 /* Résumé lisible des réponses de la cliente (pour la demande ou le rendez-vous) */
 function choiceSummary(){
   const s=svc(), v=vnt(), b=S.b, out=[]; if(!s||!v) return out;
   visGroups(s,v).forEach(g=>{ const a=b.sel[g.id];
-    if(g.kind==='single'){ const x=g.items.find(i=>i.id===a); if(x) out.push(`${g.l} : ${x.l}`); }
-    else if(g.kind==='multi'){ const n=g.items.filter(x=>+(a||{})[x.id]>0).map(x=>{const q=+a[x.id];return x.unit?`${x.l} (${q} ${x.unit})`:x.l}); if(n.length) out.push(`${g.l} : ${n.join(', ')}`); }
+    if(g.kind==='single'){ const x=g.items.find(i=>i.id===a); if(x){ out.push(`${g.l} : ${x.l}`); accSum(x,out); } }
+    else if(g.kind==='multi'){ const ch=g.items.filter(x=>+(a||{})[x.id]>0), n=ch.map(x=>{const q=+a[x.id];return x.unit?`${x.l} (${q} ${unitN(x.unit,q)})`:x.l}); if(n.length) out.push(`${g.l} : ${n.join(', ')}`); ch.forEach(x=>accSum(x,out)); }
     else if(g.kind==='yesno'){ if(a) out.push(`${g.l} : ${a==='yes'?'Oui':'Non'}`); }
     else if(g.kind==='text'){ if((a||'').trim()) out.push(`${g.l} : ${a.trim()}`); }
     else if(g.kind==='number'){ if(numOk(g,a)) out.push(`${g.l} : ${Math.round(+a)}${g.unit?' '+g.unit:''}`); }
@@ -536,9 +537,9 @@ function choiceSummary(){
   return out;
 }
 const slOk=()=>{const v=vnt(),b=S.b; if(!v) return true; if(v.askSize&&!b.size) return false; if(v.askLen&&(!b.length||(b.length==='other'&&!b.lengthOther.trim()))) return false; return true};
-const hairOf=(s,v)=>!s?null:((v&&v.hair&&v.hair.types&&v.hair.types.length)?v.hair:(s.hair||null));
+const hairOf=(s,v)=>!s||s.hairMode==='incl'||s.hairMode==='na'?null:((v&&v.hair&&v.hair.types&&v.hair.types.length)?v.hair:(s.hair||null));
 const hairUnit=(h,t)=>(t&&t.unit)||(h&&h.perBundle?'bundle':'');
-const hairOk=()=>{const s=svc(),b=S.b,h=hairOf(s,vnt()); if(!h||b.own) return true; const t=h.types.find(x=>x.id===b.hairType); return !!t&&(!hairUnit(h,t)||+b.bundles>=1)&&String(b.hairColor||'').trim().length>=1};
+const hairOk=()=>{const s=svc(),b=S.b,h=hairOf(s,vnt()); if(s&&s.hairMode==='incl') return String(b.hairColor||'').trim().length>=1; if(!h||b.own) return true; const t=h.types.find(x=>x.id===b.hairType); return !!t&&(!hairUnit(h,t)||+b.bundles>=1)&&String(b.hairColor||'').trim().length>=1};
 const groupsOk=()=>{const s=svc(),v=vnt(),b=S.b; if(!s||!v) return true;
   return visGroups(s,v).every(g=>{
     if(hasItems(g.kind)&&!itemsOf(g,v).length) return true;
@@ -552,7 +553,7 @@ function canNext(){
   switch(S.step){
     case 1: return false;
     case 2: return !!v&&bookable(v);
-    case 3: return slOk()&&hairOk()&&groupsOk()&&(!b.home||(Number.isFinite(travelFee(b.cp))&&(!SITE_MODE||(b.addr||'').trim().length>5)));
+    case 3: return slOk()&&hairOk()&&groupsOk()&&accOk()&&(!b.home||(Number.isFinite(travelFee(b.cp))&&(!SITE_MODE||(b.addr||'').trim().length>5)));
     case 4: return !!(b.date&&b.slot);
     case 5: return b.name.trim().length>1&&isEmail(b.email)&&isPhone(b.phone);
     case 6: return b.rules&&b.cancel;
@@ -680,19 +681,37 @@ function home(){
 
 function stepBar(){return `<div class="steps" role="img" aria-label="Étape ${S.step} sur 7">${[1,2,3,4,5,6,7].map(i=>`<i class="${i<=S.step?'on':''}"></i>`).join('')}</div>`}
 const pr=x=>x.p==null?'à définir':'+ '+eur(x.p)+(x.unit?' / '+x.unit.replace(/s$/,''):'');
+const prO=x=>x.p===0?'Offert':pr(x);   // supplément à 0 € : « Offert »
+/* Supplément choisi : la cliente peut apporter les siens, et doit préciser ce qu’elle veut (couleur, type…) */
+const accMine=x=>!!(x.own&&(S.b.ownAcc||{})[x.id]);
+const accDet=x=>String((S.b.det||{})[x.id]||'').trim();
+const unitN=(u,n)=>u+(n>1&&!/s$/.test(u)?'s':'');
+function accExtra(x){ if(!x.ask&&!x.own) return ''; const mine=accMine(x);
+  return `<div style="margin:2px 0 12px;padding:12px 14px;border:1.5px dashed var(--ink);border-radius:14px">
+    ${x.own?`<div class="chips" role="group" aria-label="Qui fournit : ${esc(x.l)}" style="margin-bottom:${x.ask||mine?'10px':'0'}"><button class="chip" aria-pressed="${!mine}" data-act="gown" data-id="${x.id}" data-v="0">Fournis par le salon<br><small>${prO(x)}</small></button><button class="chip" aria-pressed="${mine}" data-act="gown" data-id="${x.id}" data-v="1">Je les apporte<br><small>sans supplément</small></button></div>`:''}
+    ${x.ask&&!mine?`<label class="fl" for="gd-${x.id}" style="margin-top:0">${esc(x.ask)}</label><input id="gd-${x.id}" type="text" maxlength="200" value="${esc((S.b.det||{})[x.id]||'')}" data-act="gdet" data-id="${x.id}" placeholder="Écrivez ici ce que vous souhaitez"><p class="hint">Ce que vous voulez n’est pas dans les exemples ? Écrivez-le simplement. Vous pourrez envoyer la photo exacte après la réservation.</p>`:''}
+    ${mine?`<label class="fl" for="gd-${x.id}" style="margin-top:0">Ce que vous apportez <span class="muted">(facultatif)</span></label><input id="gd-${x.id}" type="text" maxlength="200" value="${esc((S.b.det||{})[x.id]||'')}" data-act="gdet" data-id="${x.id}" placeholder="Ex. : mes perles dorées">`:''}</div>`; }
+const accOk=()=>{const s=svc(),v=vnt(),b=S.b; if(!s||!v) return true;
+  return visGroups(s,v).every(g=>{ if(g.kind!=='single'&&g.kind!=='multi') return true; const a=b.sel[g.id];
+    return itemsOf(g,v).every(x=>{ const on=g.kind==='single'?a===x.id:+(a||{})[x.id]>0; return !on||!x.ask||accMine(x)||accDet(x).length>0; }); });};
 const cthumb=x=>x.photo?`<img class="cthumb" src="${x.photo}" alt="">`:'';
 
 /* Ce que coûte chaque choix de grosseur ou de longueur : compris, supplément, ou à confirmer */
+/* Ce qu’une grosseur ou une longueur ajoute, pour un modèle : prix et temps (grille de la famille, ou réglage du modèle) */
+function suppOf(s,v,kind,id){ if(v&&v.grid){ const e=(v.grid[kind]||{})[id]; return e&&e.p!=null?{p:e.p,d:e.d||0}:null; } const x=((kind==='size'?s.sizeSupp:s.lengthSupp)||{})[id]; return x==null?null:{p:x,d:0}; }
+/* « à partir de » : le prix affiché est celui de la version comprise, et au moins un choix coûte plus */
+function fromPrice(s,v){ if(!v||v.p==null) return false; return [['size',v.askSize,v.refSize||s.refSize,SIZES],['length',v.askLen,v.refLen||s.refLength,LENGTHS]].some(([kd,ask,rf,L])=>ask&&rf&&L.some(([k])=>k!==rf&&k!=='other'&&(suppOf(s,v,kd,k)||{}).p>0)); }
 function optCost(kind,id){ const s=svc(), v=vnt(); if(!s||!v||id==='other') return {k:'ask'};
   const rf=kind==='size'?(v.refSize||s.refSize||null):(v.refLen||s.refLength||null); if(!rf) return {k:'ask'}; if(id===rf) return {k:'inc'};
-  const x=(kind==='size'?s.sizeSupp:s.lengthSupp)[id]; return x==null?{k:'ask'}:x===0?{k:'same'}:{k:'sup',p:x}; }
+  const e=suppOf(s,v,kind,id); return !e?{k:'ask'}:e.p===0?{k:'same',d:e.d}:{k:'sup',p:e.p,d:e.d}; }
 const optTag=c=>c.k==='inc'?'compris':c.k==='same'?'même prix':c.k==='sup'?'+ '+eur(c.p):'à confirmer';
-const optNote=(c,l)=>c.k==='inc'?`<b>${l}</b> est compris dans le prix du modèle.`:c.k==='same'?`<b>${l}</b> : même prix, aucun supplément.`:c.k==='sup'?`<b>${l}</b> : supplément de <b>${eur(c.p)}</b> ajouté automatiquement au prix du modèle.`:`<b>${l}</b> : le tarif doit être confirmé par la coiffeuse. Vous enverrez une demande, <b>sans rien payer</b>, et recevrez le prix par e-mail.`;
+const optNote=(c,l)=>c.k==='inc'?`<b>${l}</b> est compris dans le prix du modèle.`:c.k==='same'?`<b>${l}</b> : même prix, aucun supplément${c.d?` (environ ${dur(c.d)} de plus)`:''}.`:c.k==='sup'?`<b>${l}</b> : supplément de <b>${eur(c.p)}</b> ajouté automatiquement au prix du modèle${c.d?`, et environ <b>${dur(c.d)}</b> de plus`:''}.`:`<b>${l}</b> : le tarif doit être confirmé par la coiffeuse. Vous enverrez une demande, <b>sans rien payer</b>, et recevrez le prix par e-mail.`;
 const lineLabel=(l,i)=>i&&/^(Grosseur|Longueur) · /.test(l)?'Supplément '+l.charAt(0).toLowerCase()+l.slice(1):l;
 /* Carte « Votre tarif » : détail ligne par ligne, total, acompte et reste à régler */
 function priceCard(title){ const p=pricing(), v=vnt(), pend=p.pending; if(!p.lines.length) return '';
-  return `<div class="card"><h4>${title}</h4>${p.lines.map((l,i)=>`<div class="sum"><span>${esc(lineLabel(l[0],i))}</span><span>${l[1]==null?'À confirmer':l[1]<0?'− '+eur(-l[1]):eur(l[1])}</span></div>`).join('')}
+  return `<div class="card"><h4>${title}</h4>${p.lines.map((l,i)=>`<div class="sum"><span>${esc(lineLabel(l[0],i))}</span><span>${l[1]==null?'À confirmer':l[1]===0&&l[2]?l[2]:l[1]<0?'− '+eur(-l[1]):eur(l[1])}</span></div>`).join('')}
     <div class="sum total"><span>${pend?'Total estimé':'Total'}</span><span>${(v&&v.from)||pend?'à partir de ':''}${eur(p.total)}</span></div>
+    ${p.dur&&!pend?`<div class="sum"><span>Durée estimée</span><span>≈ ${dur(p.dur)}</span></div>`:''}
     ${pend?`<p class="muted" style="margin:8px 0 0;font-size:13px">Un montant reste à confirmer : vous enverrez une demande à la coiffeuse, sans paiement. Elle vous répond par e-mail avec le tarif exact et un lien pour payer l’acompte.</p>`:`<div class="sum"><span>Acompte en ligne (${Math.round(CFG.depositRate*100)} %)</span><b>${eur(p.deposit)}</b></div><div class="sum"><span>Reste à régler le jour J</span><span>${eur(Math.round((p.total-p.deposit)*100)/100)}</span></div>`}</div>`; }
 function slBlock(){
   const v=vnt(), b=S.b; if(!v||!(v.askSize||v.askLen)) return '';
@@ -706,15 +725,23 @@ function slBlock(){
 function choiceCard(){ const s=svc(), v=vnt(), b=S.b; if(!s||!v) return ''; const r=[], h=hairOf(s,v);
   if(v.askSize&&b.size) r.push(['Grosseur',lab(SIZES,b.size)]);
   if(v.askLen&&b.length) r.push(['Longueur',b.length==='other'?(b.lengthOther||'À préciser'):lab(LENGTHS,b.length)]);
+  if(s.hairMode==='incl') r.push(['Mèches','Incluses dans le prix'+((b.hairColor||'').trim()?' · '+b.hairColor.trim():'')]); else if(!h&&s.hairMode==='no') r.push(['Mèches','Non incluses : vous les apportez']);
   if(h){ if(b.own) r.push(['Mèches','Vous les apportez']); else { const t=h.types.find(x=>x.id===b.hairType); if(t){ const u=hairUnit(h,t), n=+b.bundles||0; r.push(['Mèches fournies',t.l+(t.tx?' · '+t.tx:'')+(u?` (${n} ${u}${n>1?'s':''})`:'')]); if((b.hairColor||'').trim()) r.push(['Couleur des mèches',b.hairColor.trim()]); } } }
+  visGroups(s,v).forEach(g=>{ if(g.kind!=='single'&&g.kind!=='multi') return; const a=b.sel[g.id]; itemsOf(g,v).forEach(x=>{ const on=g.kind==='single'?a===x.id:+(a||{})[x.id]>0; if(!on||(!x.ask&&!x.own)) return; const d=accDet(x); r.push([x.l, accMine(x)?'Vous les apportez'+(d?' · '+d:''):(d||'À préciser')]); }); });
+  if((b.note||'').trim()) r.push(['Votre préférence',b.note.trim()]);
   r.push(['Consignes','Lues et acceptées : cheveux propres']);
   return `<div class="card"><h4>Vos choix</h4>${r.map(([k,x])=>`<div class="sum"><span>${k}</span><span style="text-align:right">${esc(x)}</span></div>`).join('')}<p class="hint">Ce récapitulatif vous est aussi envoyé par e-mail dès que l’acompte est payé.</p></div>`; }
 function hairBlock(){
-  const s=svc(), b=S.b, h=hairOf(s,vnt()); if(!h) return '';
+  const s=svc(), b=S.b, h=hairOf(s,vnt());
+  if(s&&s.hairMode==='incl') return `<div class="card"><h4>Mèches</h4><p style="margin:0 0 4px"><span class="badge ok">Incluses dans le prix</span></p><p class="muted" style="margin:6px 0 0">La coiffeuse fournit les mèches : vous n’avez rien à apporter ni à payer en plus.</p>
+    <label class="fl" for="hcol">Couleur ou numéro des mèches</label><input id="hcol" type="text" maxlength="120" value="${esc(b.hairColor||'')}" data-act="hcolor" placeholder="Ex. : 1B, ou mélange 1B et 27">
+    <p class="hint">Exemples : <b>1</b> noir intense, <b>1B</b> noir naturel, <b>4</b> châtain, <b>27</b> blond miel, <b>30</b> cuivré, <b>613</b> blond clair, <b>bug</b> bordeaux. Une autre couleur ? Écrivez-la simplement.</p></div>`;
+  if(!h) return s&&s.hairMode==='no'?`<div class="card"><h4>Mèches</h4><p style="margin:0"><b>Les mèches ne sont pas incluses dans le prix de la prestation.</b> Merci de les apporter le jour du rendez-vous. Prévoyez 1 paquet en plus par sécurité.</p></div>`:'';
   const cur=h.types.find(x=>x.id===b.hairType), u=hairUnit(h,cur), todo=h.types.some(t=>t.p==null), sugOwn=h.types.filter(t=>t.unit&&t.sug).sort((a,z)=>z.sug-a.sug)[0];
   return `<div class="card"><h4>Mèches</h4>
-    <label class="opt"><input type="radio" name="own" ${b.own?'checked':''} data-act="own1"><span>J’apporte mes mèches</span></label>
-    <label class="opt"><input type="radio" name="own" ${!b.own?'checked':''} data-act="own0"><span>Je souhaite que la coiffeuse fournisse les mèches</span></label>
+    <p style="margin:0 0 10px"><b>Les mèches ne sont pas incluses dans le prix de la prestation.</b> Deux possibilités :</p>
+    <label class="opt"><input type="radio" name="own" ${b.own?'checked':''} data-act="own1"><span>J’apporte mes mèches<br><small class="muted">sans supplément</small></span></label>
+    <label class="opt"><input type="radio" name="own" ${!b.own?'checked':''} data-act="own0"><span>Je souhaite que la coiffeuse fournisse les mèches<br><small class="muted">en supplément, prix ci-dessous</small></span></label>
     ${b.own?`<p class="hint" style="margin-top:10px">${sugOwn?`<b>Conseillé pour ce modèle : ${sugOwn.sug} ${esc(sugOwn.unit)}${sugOwn.sug>1?'s':''}.</b> `:''}<b>Prévoyez 1 paquet en plus par sécurité</b> : s’il en manque le jour du rendez-vous, la coiffeuse n’a pas de paquets en réserve dans votre couleur ou votre texture.</p>`:''}
     ${!b.own?`<p class="muted" style="margin:10px 0 6px">Mèches proposées pour ce modèle${h.types.some(t=>t.tx)?' (matière et texture)':''}</p>
       <div class="chips" role="group" aria-label="Type de mèches">${h.types.map(t=>{const tu=hairUnit(h,t);return `<button class="chip" aria-pressed="${b.hairType===t.id}" data-act="htype" data-id="${t.id}" style="border-radius:18px">${esc(t.l)}${t.tx?`<br><b style="font-size:13px">${esc(t.tx)}</b>`:''}<br><small>${t.p==null?'prix à confirmer':(tu?eur(t.p)+' / '+esc(tu):'+ '+eur(t.p))}</small></button>`}).join('')}</div>
@@ -732,11 +759,11 @@ function groupBlock(g){
   const head=`<h4>${esc(g.l)}${req}</h4>`;
   if(g.kind==='single'||g.kind==='multi'){
     const its=itemsOf(g,v); if(!its.length) return '';
-    if(g.kind==='single') return `<div class="${cls}">${head}<div class="chips" role="group" aria-label="${esc(g.l)}">${its.map(x=>`<button class="chip" aria-pressed="${b.sel[g.id]===x.id}" data-act="gpick" data-g="${g.id}" data-id="${x.id}">${cthumb(x)}${esc(x.l)}<br><small>${pr(x)}</small></button>`).join('')}${g.required?'':`<button class="chip" aria-pressed="${!b.sel[g.id]}" data-act="gpick" data-g="${g.id}" data-id="">Aucun</button>`}</div></div>`;
+    if(g.kind==='single') return `<div class="${cls}">${head}<div class="chips" role="group" aria-label="${esc(g.l)}">${its.map(x=>`<button class="chip" aria-pressed="${b.sel[g.id]===x.id}" data-act="gpick" data-g="${g.id}" data-id="${x.id}">${cthumb(x)}${esc(x.l)}<br><small>${pr(x)}</small></button>`).join('')}${g.required?'':`<button class="chip" aria-pressed="${!b.sel[g.id]}" data-act="gpick" data-g="${g.id}" data-id="">Aucun</button>`}</div>${(x=>x?accExtra(x):'')(its.find(x=>x.id===b.sel[g.id]))}</div>`;
     const m=b.sel[g.id]||{};
     return `<div class="${cls}">${head}${its.map(x=>x.unit
-      ?`<div class="edit"><label for="gq-${x.id}">${cthumb(x)}${esc(x.l)}<br><small class="muted">${pr(x)}</small></label><input id="gq-${x.id}" class="qty" type="number" min="0" inputmode="numeric" value="${+m[x.id]||0}" data-act="gqty" data-g="${g.id}" data-id="${x.id}" aria-label="Nombre de ${esc(x.unit)}"></div>`
-      :`<label class="opt"><input type="checkbox" ${+m[x.id]?'checked':''} data-act="gmulti" data-g="${g.id}" data-id="${x.id}"><span>${cthumb(x)}${esc(x.l)} <b>${pr(x)}</b></span></label>`).join('')}</div>`;
+      ?`<div class="edit"><label for="gq-${x.id}">${cthumb(x)}${esc(x.l)}<br><small class="muted">${prO(x)}</small></label><input id="gq-${x.id}" class="qty" type="number" min="0" inputmode="numeric" value="${+m[x.id]||0}" data-act="gqty" data-g="${g.id}" data-id="${x.id}" aria-label="Nombre de ${esc(x.unit)}"></div>${+m[x.id]>0?accExtra(x):''}`
+      :`<label class="opt"><input type="checkbox" ${+m[x.id]?'checked':''} data-act="gmulti" data-g="${g.id}" data-id="${x.id}"><span>${cthumb(x)}${esc(x.l)} <b>${prO(x)}</b></span></label>${+m[x.id]?accExtra(x):''}`).join('')}</div>`;
   }
   if(g.kind==='yesno'){
     const a=b.sel[g.id];
@@ -762,7 +789,7 @@ function bookInner(){
     const shown=s.variants.filter(x=>(x.p!=null||x.quote)&&!x.hidden);
     const groups=[...new Set(shown.map(x=>x.g))];
     body=`<h2>${esc(s.name)}</h2>${s.photo?`<img class="cover" src="${s.photo}" alt="${esc(s.name)}">`:''}`+groups.map(g=>`<div class="group">${g?`<h3>${esc(g)}</h3>`:''}${
-      s.variants.map((x,i)=>x.g===g&&(x.p!=null||x.quote)&&!x.hidden?`<div class="mwrap">${thumb(x)}<button class="mrow" data-act="variant" data-i="${i}" aria-pressed="${b.vi===i}" ${bookable(x)?'':'disabled'}><span class="ml">${esc(x.l)}${x.d?`<br><small>≈ ${dur(x.d)}</small>`:''}</span><i class="lead"></i><span class="pill">${x.quote||x.p==null?'Sur devis':(x.from?'dès ':'')+eur(x.p)}</span></button></div>`:'').join('')}</div>`).join('');
+      s.variants.map((x,i)=>x.g===g&&(x.p!=null||x.quote)&&!x.hidden?`<div class="mwrap">${thumb(x)}<button class="mrow" data-act="variant" data-i="${i}" aria-pressed="${b.vi===i}" ${bookable(x)?'':'disabled'}><span class="ml">${esc(x.l)}${x.d?`<br><small>≈ ${dur(x.d)}</small>`:''}</span><i class="lead"></i><span class="pill">${x.quote||x.p==null?'Sur devis':(x.from||fromPrice(s,x)?'dès ':'')+eur(x.p)}</span></button></div>`:'').join('')}</div>`).join('');
     if(s.variants.some(x=>x.quote||x.from)) body+=`<p class="muted">${quoteHow()}</p>`;
   }
   if(S.step===3){
@@ -773,7 +800,7 @@ function bookInner(){
     if(cat.home) body+=`<div class="card"><label class="opt" style="padding-top:0"><input type="checkbox" ${b.home?'checked':''} data-act="home"><span><b>Coiffure à domicile</b><br><small class="muted">Partout en Île-de-France. Frais de déplacement calculés selon votre adresse, dès 10 € à Paris.</small></span></label>
       ${b.home?`<label for="cp" class="muted">Code postal</label><input id="cp" type="text" inputmode="numeric" maxlength="5" value="${esc(b.cp)}" placeholder="75001" data-act="cp">${SITE_MODE?`<label for="addr" class="muted" style="margin-top:8px;display:block">Adresse complète</label><input id="addr" type="text" autocomplete="street-address" value="${esc(b.addr||'')}" placeholder="Numéro, rue, ville, étage, code…" data-act="addr">`:''}
       <p style="margin:10px 0 0" class="muted">${f===null?'Saisissez votre code postal pour calculer les frais.':isNaN(f)?'Adresse hors Île-de-France : le service à domicile n’est pas disponible.':'Frais de déplacement : '+eur(f)}</p>`:''}</div>`;
-    body+=`<div class="card"><label for="note" style="display:block;margin-bottom:6px"><b>Un mot pour la coiffeuse</b> <span class="muted">(facultatif)</span></label><textarea id="note" rows="3" maxlength="300" data-field="note" placeholder="Une précision, une envie particulière…">${esc(b.note)}</textarea></div>`;
+    body+=`<div class="card"><label for="note" style="display:block;margin-bottom:6px"><b>Une préférence à signaler à la coiffeuse ?</b> <span class="muted">(facultatif)</span></label><p class="hint" style="margin:0 0 8px">Ce que vous aimez ou ne voulez pas. Exemples : sans cire, sans gel, pas trop serré, cuir chevelu sensible, j’apporte mes accessoires.</p><textarea id="note" rows="3" maxlength="300" data-field="note" placeholder="Ex. : je préfère être coiffée sans cire">${esc(b.note)}</textarea></div>`;
     body+=priceCard('Votre tarif');
   }
   if(S.step===4){
@@ -837,7 +864,7 @@ function confirmation(){
   ${(d.lines||[]).length>1?`<div class="card"><h4>Détail du tarif</h4>${d.lines.map(l=>`<div class="sum"><span>${esc(l[0])}</span><span>${eur(c2e(l[1]))}</span></div>`).join('')}</div>`:''}
   <div class="card"><h4>Consignes acceptées</h4><ul class="dlist" style="margin:0"><li>Venez avec les cheveux <b>impérativement propres</b> (lavés).</li><li>Le démêlage préalable n’est pas obligatoire.</li></ul></div>
   <p class="muted">Ce récapitulatif vient d’être envoyé à ${esc(d.email)}. Vous recevrez un rappel la veille et 2 h avant.</p>
-  <div class="card" style="text-align:center;margin-top:14px"><h4 style="margin:0 0 6px">Vous avez une photo du modèle ?</h4><p style="margin:0 0 12px">Envoyez-nous sur Instagram la <b>photo du modèle que vous voulez reproduire</b>, avec votre <b>prénom</b> : la coiffeuse saura exactement ce que vous souhaitez.</p><a class="btn" style="text-decoration:none" href="https://ig.me/m/${esc(CFG.contact.insta)}" target="_blank" rel="noopener">Écrire sur Instagram</a><p class="muted" style="margin:8px 0 0;font-size:13px">Votre rendez-vous est déjà confirmé.</p></div>
+  <div class="card" style="text-align:center;margin-top:14px"><h4 style="margin:0 0 6px">Photo du modèle et des accessoires</h4><p style="margin:0 0 12px">Envoyez-nous la <b>photo du modèle que vous voulez reproduire</b>, et celle des <b>accessoires choisis</b> (perles, bijoux, couleur exacte…), avec votre <b>prénom</b>. Deux façons : <b>répondez à votre e-mail de confirmation</b> en joignant vos photos, ou écrivez sur Instagram.</p><a class="btn" style="text-decoration:none" href="https://ig.me/m/${esc(CFG.contact.insta)}" target="_blank" rel="noopener">Écrire sur Instagram</a><p class="muted" style="margin:8px 0 0;font-size:13px">Votre rendez-vous est déjà confirmé.</p></div>
   <div class="card"><h4>L’adresse</h4><p style="margin:0">L’adresse du rendez-vous vous est envoyée par message <b>la veille</b>.</p></div>
   ${fbCard('booking')}
   <button class="btn ghost" data-act="reset" style="margin-top:14px">Retour à l’accueil</button>`;
@@ -1388,6 +1415,7 @@ const ACT={
   own0(){S.b.own=false;return 'keep'},
   htype(el){S.b.hairType=el.dataset.id;{const h=hairOf(svc(),vnt()),t=h&&h.types.find(x=>x.id===el.dataset.id);if(t&&hairUnit(h,t))S.b.bundles=String(t.sug||(+S.b.bundles>=1?S.b.bundles:1));}return 'keep'},
   gpick(el){const g=el.dataset.g;if(el.dataset.id)S.b.sel[g]=el.dataset.id;else delete S.b.sel[g];return 'keep'},
+  gown(el){(S.b.ownAcc=S.b.ownAcc||{})[el.dataset.id]=el.dataset.v==='1';return 'keep'},
   gmulti(el){const m=S.b.sel[el.dataset.g]||(S.b.sel[el.dataset.g]={});m[el.dataset.id]=el.checked?1:0;return 'keep'},
   home(el){S.b.home=el.checked;return 'keep'},
   date(el){S.b.date=el.dataset.d;S.b.shown=el.dataset.n||'';S.b.slot=null;S.waitFor=null;return 'keep'},
@@ -1628,7 +1656,7 @@ function videoPoster(src){
     v.onseeked=()=>{ try{ const c=document.createElement('canvas'); const k=Math.min(1,640/(v.videoWidth||640)); c.width=Math.round((v.videoWidth||640)*k); c.height=Math.round((v.videoHeight||360)*k); c.getContext('2d').drawImage(v,0,0,c.width,c.height); fin(c.toDataURL('image/jpeg',.8)); }catch(e){ fin(null); } };
     v.onerror=()=>fin(null); setTimeout(()=>fin(null),4000); v.src=src; }catch(e){ res(null); } });
 }
-const INPUT_ACTS=new Set(['cp','lenother','bundles','gqty','hcolor','la_disposel']);
+const INPUT_ACTS=new Set(['cp','lenother','bundles','gqty','hcolor','gdet','la_disposel']);
 
 /* ---------- Site en ligne : liaison avec le serveur ---------- */
 const API = p => '/api/' + p;
@@ -1640,11 +1668,12 @@ try { LIVE.token = localStorage.getItem(ADMIN_TOKEN_KEY) || null; } catch (e) {}
 const c2e = c => c == null ? null : c / 100;
 function applyCatalog(c) {
   SERVICES.splice(0, SERVICES.length, ...c.services.map(s => ({
-    id: s.id, cat: s.cat, name: s.name, tpl: s.tpl, visible: s.visible, photo: s.photo, refSize: s.refSize, refLength: s.refLength, home: s.home,
+    id: s.id, hairMode: s.hairMode || '', cat: s.cat, name: s.name, tpl: s.tpl, visible: s.visible, photo: s.photo, refSize: s.refSize, refLength: s.refLength, home: s.home,
     sizeSupp: Object.fromEntries(Object.entries(s.sizeSupp || {}).map(([k, v]) => [k, c2e(v)])),
     lengthSupp: Object.fromEntries(Object.entries(s.lengthSupp || {}).map(([k, v]) => [k, c2e(v)])),
     hair: s.hair ? { perBundle: s.hair.perBundle, types: s.hair.types.map(t => ({ ...t, p: c2e(t.p) })) } : null,
-    variants: s.variants.map(v => ({ ...v, p: c2e(v.p), hair: v.hair && v.hair.types && v.hair.types.length ? { types: v.hair.types.map(t => ({ ...t, p: c2e(t.p) })) } : null })),
+    variants: s.variants.map(v => ({ ...v, p: c2e(v.p), hair: v.hair && v.hair.types && v.hair.types.length ? { types: v.hair.types.map(t => ({ ...t, p: c2e(t.p) })) } : null,
+      grid: v.grid ? Object.fromEntries(['size', 'length'].map(kd => [kd, Object.fromEntries(Object.entries(v.grid[kd] || {}).map(([k, e]) => [k, { p: c2e(e.p), d: e.d || 0 }]))])) : null })),
     groups: s.groups.map(g => ({ ...g, price: c2e(g.price), items: g.items.map(x => ({ ...x, p: c2e(x.p) })) })),
   })));
   (c.categories || []).forEach(cc => { const k = CATEGORIES.find(x => x.id === cc.id); if (k) { k.active = cc.active; k.label = cc.label; } else CATEGORIES.push({ id: cc.id, label: cc.label, active: cc.active, home: true }); });
@@ -1698,7 +1727,7 @@ async function liveSubmit() {
   b.key = b.key || (Date.now().toString(36) + Math.random().toString(36).slice(2, 10));
   const payload = { serviceId: s.id, variantId: v.id, date: b.date, shown: b.shown || '', time: b.slot, key: b.key, rulesAccepted: !!b.rules, cancellationAccepted: !!b.cancel,
     contact: { name: b.name.trim(), email: b.email.trim(), phone: b.phone.trim(), note: b.note.trim() },
-    answers: { size: b.size, length: b.length, lengthOther: b.lengthOther, own: !!b.own, hairType: b.hairType, bundles: b.bundles, hairColor: (b.hairColor || '').trim(), sel: b.sel, home: !!b.home, postcode: b.cp, address: b.addr || b.cp, promo: b.promoOk ? b.promoOk.code : '' }, promo: b.promoOk ? b.promoOk.code : '' };
+    answers: { size: b.size, length: b.length, lengthOther: b.lengthOther, own: !!b.own, hairType: b.hairType, bundles: b.bundles, hairColor: (b.hairColor || '').trim(), sel: b.sel, det: b.det || {}, ownAcc: b.ownAcc || {}, home: !!b.home, postcode: b.cp, address: b.addr || b.cp, promo: b.promoOk ? b.promoOk.code : '' }, promo: b.promoOk ? b.promoOk.code : '' };
   try {
     const r = await fetch(API('book'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
     const j = await r.json();
@@ -1825,6 +1854,7 @@ function dispoDur(d) { const k = LIVE.dispoSel || 'd:180'; if (k.startsWith('v:'
 function dispoName(d) { const k = LIVE.dispoSel || 'd:180'; if (k.startsWith('v:')) { const v = ((d || LIVE.data || {}).variants || []).find(x => x.id === k.slice(2)); if (v) return v.label; } return 'une coiffure de ' + dur(dispoDur(d)); }
 async function loadDispo() { if (LIVE.dispoLoading) return; LIVE.dispoLoading = true; const want = dispoDur();
   try { const r = await fetch(API('admin') + '?dispo=1&dur=' + want, { headers: hdrs() }); LIVE.dispo = r.ok ? await r.json() : { err: 'Disponibilités indisponibles pour le moment.', days: [], duration: want }; } catch (e) { LIVE.dispo = { err: 'Connexion impossible.', days: [], duration: want }; }
+  if (!LIVE.dispo || !Array.isArray(LIVE.dispo.days)) LIVE.dispo = { err: 'Disponibilités indisponibles pour le moment.', days: [], duration: want };   // réponse inattendue : le calendrier reste utilisable
   LIVE.dispoLoading = false; if (LIVE.cal && LIVE.cal.days) { try { LIVE.cal.img = await storyImg(); } catch (e) {} } render(); }
 /* 09:00 09:30 10:00 14:00 → [['09:00','10:00'],['14:00','14:00']] : les heures de début possibles, regroupées */
 function hmRanges(list) { const mm = t => +t.slice(0, 2) * 60 + +t.slice(3), out = []; (list || []).forEach(t => { const l = out[out.length - 1]; if (l && mm(t) - mm(l[1]) <= 30) l[1] = t; else out.push([t, t]); }); return out; }
@@ -1945,47 +1975,77 @@ async function promoApply(){ const b=S.b, v=vnt(), code=(b.promoIn||'').trim();
   catch(e){ b.promoMsg='Vérification impossible. Réessayez.'; }
   LIVE.promoBusy=false; render(); }
 /* ---------- Ajout guidé d’une option, avec exemples et aperçu côté cliente ---------- */
+/* Liste toute faite, par type de prestation : [type, nom, prix (0 = offert), minutes en plus, unité, question posée à la cliente, elle peut apporter les siens, catégorie] */
+const EX_CATS = [['b', 'Tresses et coiffure'], ['l', 'Locks'], ['t', 'Tissage, perruque, ponytail'], ['n', 'Ongles'], ['m', 'Barber']];
+const exCat = s => { const n = ((s.name || '') + ' ' + (s.cat || '') + ' ' + (s.catLabel || '')).toLowerCase(); return /lock/.test(n) ? 'l' : /tissage|perruque|wig|ponytail|quick|closure/.test(n) ? 't' : /ongle|nail|manuc|pédic|pedic/.test(n) ? 'n' : /barb|homme|dégradé/.test(n) ? 'm' : 'b'; };
 const OPT_EX = [
-  ['flat', 'Coupe des pointes', 5, 10, ''], ['flat', 'Perles et accessoires', 5, 15, ''], ['flat', 'Mèches de couleur', 10, 0, ''],
-  ['flat', 'Shampoing avant la pose', 10, 20, ''], ['flat', 'Démêlage', 10, 20, ''], ['flat', 'Dessin ou motif', 5, 15, ''],
-  ['per_unit', 'Réparation de locks', 5, 5, 'lock'], ['per_unit', 'Paquet de mèches fourni', 6, 0, 'paquet'], ['per_unit', 'Perles supplémentaires', 1, 0, 'perle']];
-function onState(sid) { LIVE.ons = LIVE.ons || {}; return LIVE.ons[sid] || (LIVE.ons[sid] = { sid, kind: 'flat', label: '', price: '', dur: '', unit: '', group: '', glabel: 'Suppléments' }); }
+  ['flat', 'Perles', 5, 15, '', 'Quelle couleur et quel type de perles ? (doré, argenté, transparent, bois…)', 1, 'b'],
+  ['per_unit', 'Perles au paquet', 3, 5, 'paquet', 'Quelle couleur et quel type de perles ? (doré, argenté, transparent, bois…)', 1, 'b'],
+  ['flat', 'Cauris (coquillages)', 5, 15, '', 'Combien environ, et à quel endroit ? (devant, sur toute la tête…)', 1, 'b'],
+  ['flat', 'Bijoux de cheveux (bagues, anneaux, manchettes)', 5, 10, '', 'Doré ou argenté ? Quel type de bijoux ?', 1, 'b'],
+  ['flat', 'Fils de couleur ou fil doré', 5, 15, '', 'Quelle couleur de fil ?', 1, 'b'],
+  ['flat', 'Charms et pendentifs', 5, 10, '', 'Quel type de charms ? (étoiles, cœurs, lettres…)', 1, 'b'],
+  ['flat', 'Mèches de couleur', 10, 0, '', 'Quelle couleur ou quel numéro ? (ex. : 27, 30, 613, bordeaux)', 0, 'b'],
+  ['flat', 'Boucles au bout des tresses', 0, 0, '', '', 0, 'b'], ['flat', 'Baby hair', 0, 0, '', '', 0, 'b'], ['flat', 'Finition des contours', 0, 0, '', '', 0, 'b'],
+  ['flat', 'Coupe des pointes', 5, 10, '', '', 0, 'b'], ['flat', 'Démêlage', 0, 0, '', '', 0, 'b'],
+  ['per_unit', 'Réparation de locks', 5, 5, 'lock', '', 0, 'l'], ['flat', 'Shampoing avant la séance', 5, 15, '', '', 0, 'l'],
+  ['flat', 'Bijoux de locks (bagues, fils)', 5, 10, '', 'Doré ou argenté ? Combien environ ?', 1, 'l'], ['flat', 'Coloration des locks', 20, 45, '', 'Quelle couleur ? Sur toute la tête ou les pointes ?', 0, 'l'],
+  ['flat', 'Coiffage des locks (barrel, chignon…)', 10, 20, '', 'Quel coiffage souhaitez-vous ?', 0, 'l'],
+  ['flat', 'Dépose de l’ancien tissage', 10, 30, '', '', 0, 't'], ['flat', 'Shampoing et soin', 10, 20, '', '', 0, 't'],
+  ['flat', 'Customisation de la perruque (raie, baby hair)', 15, 30, '', '', 0, 't'], ['flat', 'Boucles ou wavy au fer', 10, 20, '', 'Quel type de boucles ? (larges, serrées, wavy…)', 0, 't'],
+  ['flat', 'Coupe et mise en forme', 10, 15, '', 'Quelle coupe ? (carré, dégradé, frange…)', 0, 't'],
+  ['per_unit', 'Nail art', 1, 3, 'ongle', 'Quel motif ou quel dessin ?', 0, 'n'], ['flat', 'Strass et bijoux d’ongles', 5, 10, '', 'Quel type et quelle couleur ?', 1, 'n'],
+  ['flat', 'French', 5, 10, '', 'Quelle couleur de french ?', 0, 'n'], ['flat', 'Dépose de l’ancienne pose', 10, 20, '', '', 0, 'n'], ['per_unit', 'Réparation d’un ongle', 3, 5, 'ongle', '', 0, 'n'],
+  ['flat', 'Contours', 5, 10, '', '', 0, 'm'], ['flat', 'Taille de la barbe', 5, 10, '', '', 0, 'm'],
+  ['flat', 'Tracé ou dessin', 5, 10, '', 'Quel motif ? (trait simple, étoile, dessin…)', 0, 'm'], ['flat', 'Shampoing', 5, 10, '', '', 0, 'm']];
+function onState(sid) { LIVE.ons = LIVE.ons || {}; return LIVE.ons[sid] || (LIVE.ons[sid] = { sid, kind: 'flat', label: '', price: '', dur: '', unit: '', group: '', glabel: 'Suppléments', free: false, askOn: false, ask: '', own: false }); }
 function onPreview(o) {
-  const name = (o.label || '').trim() || 'Nom de l’option', p = o.price === '' ? null : +o.price, unit = (o.unit || '').trim() || 'unité';
+  const name = (o.label || '').trim() || 'Nom du supplément', p = o.free ? 0 : o.price === '' ? null : +o.price, unit = (o.unit || '').trim() || 'unité';
+  const q = o.askOn ? ((o.ask || '').trim() || 'Précisez votre choix (couleur, type…)') : '';
   const item = { l: name, p, unit: o.kind === 'per_unit' ? unit : '' };
   const s = ((LIVE.data || {}).services || []).find(x => x.id === o.sid) || {}, g = (s.groups || []).find(x => x.id === o.group);
   const title = g ? g.l : ((o.glabel || '').trim() || 'Suppléments');
-  const row = o.kind === 'per_unit'
-    ? `<div class="edit"><label>${esc(name)}<br><small class="muted">${pr(item)}</small></label><input class="qty" type="number" value="0" disabled aria-label="Exemple"></div>`
-    : `<label class="opt"><input type="checkbox" disabled><span>${esc(name)} <b>${pr(item)}</b></span></label>`;
   const d = +o.dur || 0;
-  return `<div class="card" style="margin:0;background:var(--paper)"><h4>${esc(title)} <span class="muted">(facultatif)</span></h4>${row}</div>
-    <p class="hint" style="margin-top:8px">${p == null ? 'Sans prix, l’option s’affiche « à définir » et la cliente vous envoie une demande au lieu de payer.' : o.kind === 'per_unit' ? `Si la cliente indique 4, on ajoute ${eur(4 * p)} au prix${d ? ` et ${dur(4 * d)} au rendez-vous` : ''}.` : `Si la cliente coche, on ajoute ${eur(p)} au prix${d ? ` et ${dur(d)} au rendez-vous` : ''}.`}</p>`;
+  const row = o.kind === 'per_unit'
+    ? `<div class="edit"><label>${esc(name)}<br><small class="muted">${prO(item)}</small></label><input class="qty" type="number" value="2" disabled aria-label="Exemple"></div>`
+    : `<label class="opt"><input type="checkbox" checked disabled><span>${esc(name)} <b>${prO(item)}</b></span></label>`;
+  const sub = q || o.own ? `<div style="margin:2px 0 4px;padding:12px 14px;border:1.5px dashed var(--ink);border-radius:14px">${o.own ? `<div class="chips" style="margin-bottom:${q ? '10px' : '0'}"><span class="chip" aria-pressed="true">Fournis par le salon<br><small>${prO(item)}</small></span><span class="chip">Je les apporte<br><small>sans supplément</small></span></div>` : ''}${q ? `<label class="fl" style="margin-top:0">${esc(q)}</label><input type="text" disabled placeholder="Écrivez ici ce que vous souhaitez">` : ''}</div>` : '';
+  return `<div class="card" style="margin:0;background:var(--paper)"><h4>${esc(title)} <span class="muted">(facultatif)</span></h4>${row}${sub}</div>
+    <p class="hint" style="margin-top:8px">${p === 0 ? `Offert : rien n’est ajouté au prix${d ? `, mais ${dur(d)} sont ajoutées au rendez-vous` : ''}.` : p == null ? 'Sans prix, l’option s’affiche « à définir » et la cliente vous envoie une demande au lieu de payer.' : o.kind === 'per_unit' ? `Si la cliente indique 4, on ajoute ${eur(4 * p)} au prix${d ? ` et ${dur(4 * d)} au rendez-vous` : ''}.` : `Si la cliente coche, on ajoute ${eur(p)} au prix${d ? ` et ${dur(d)} au rendez-vous` : ''}.`}</p>`;
 }
 function onForm(s) {
   const o = onState(s.id), G = (s.groups || []).filter(g => g.kind === 'multi' || g.kind === 'single');
   if (o.group && !G.some(g => g.id === o.group)) o.group = '';
   const card = (k, t, d, ex) => `<button class="chip" data-act="on_kind" data-s="${s.id}" data-k="${k}" aria-pressed="${o.kind === k}" style="flex:1 1 45%;text-align:left;border-radius:16px;padding:10px 12px;line-height:1.3"><b>${t}</b><br><small>${d}</small><br><small class="muted">Ex. : ${ex}</small></button>`;
-  return `<details style="margin-top:6px" ${LIVE.onOpen === s.id ? 'open' : ''} data-on-det="${s.id}"><summary>+ Ajouter une option</summary>
+  return `<details style="margin-top:6px" ${LIVE.onOpen === s.id ? 'open' : ''} data-on-det="${s.id}"><summary>+ Ajouter un supplément ou une option</summary>
     <p class="fl" style="margin:10px 0 6px">1. Partez d’un exemple <span class="muted">(touchez pour pré-remplir, puis ajustez)</span></p>
-    <div class="chips" style="font-size:13px">${OPT_EX.map((e, i) => `<button class="chip" data-act="on_ex" data-s="${s.id}" data-i="${i}">${esc(e[1])} · ${e[0] === 'per_unit' ? e[2] + ' € / ' + e[4] : '+' + e[2] + ' €'}</button>`).join('')}</div>
-    <p class="fl" style="margin:14px 0 6px">2. Type d’option</p>
-    <div class="row" style="gap:8px;flex-wrap:wrap;align-items:stretch">${card('flat', 'Case à cocher', 'La cliente coche si elle veut l’option.', 'Coupe des pointes +5 €')}${card('per_unit', 'Quantité', 'La cliente indique un nombre, prix à l’unité.', 'Réparation 5 € / lock')}</div>
-    <p class="fl" style="margin:14px 0 6px">3. Détails</p>
+    <p class="hint" style="margin:0 0 6px">Les suppléments changent selon la prestation : choisissez le type pour voir la bonne liste.</p>
+    <div class="chips" style="font-size:13px;margin-bottom:10px" role="group" aria-label="Type de prestation">${EX_CATS.map(c => `<button class="chip" aria-pressed="${(o.cat || exCat(s)) === c[0]}" data-act="on_cat" data-s="${s.id}" data-c="${c[0]}">${c[1]}</button>`).join('')}</div>
+    <div class="chips" style="font-size:13px">${OPT_EX.map((e, i) => e[7] !== (o.cat || exCat(s)) ? '' : `<button class="chip" data-act="on_ex" data-s="${s.id}" data-i="${i}">${esc(e[1])} · ${!e[2] ? 'offert' : e[0] === 'per_unit' ? e[2] + ' € / ' + e[4] : '+' + e[2] + ' €'}</button>`).join('')}</div>
+    <p class="hint">Les prix des exemples sont à adapter : changez-les avant d’ajouter.</p>
+    <p class="fl" style="margin:14px 0 6px">2. Ce que le prix couvre</p>
+    <div class="row" style="gap:8px;flex-wrap:wrap;align-items:stretch">${card('flat', 'Toute la coiffure', 'Un seul prix, peu importe la quantité. La cliente coche.', 'Perles +5 € pour toute la coiffure')}${card('per_unit', 'Par paquet ou à l’unité', 'La cliente indique combien elle en veut.', 'Perles 3 € le paquet · 2 paquets = 6 €')}</div>
+    <p class="fl" style="margin:14px 0 6px">3. Payant ou offert ?</p>
+    <div class="chips"><button class="chip" data-act="on_tog" data-s="${s.id}" data-k="free" data-v="0" aria-pressed="${!o.free}">Payant</button><button class="chip" data-act="on_tog" data-s="${s.id}" data-k="free" data-v="1" aria-pressed="${!!o.free}">Offert<br><small>la cliente voit « Offert »</small></button></div>
+    <p class="fl" style="margin:14px 0 6px">4. Nom, prix et durée</p>
     <label class="fl" for="on-l-${s.id}" style="margin-top:0">Nom affiché à la cliente</label><input id="on-l-${s.id}" type="text" maxlength="120" value="${esc(o.label)}" data-on="label" data-s="${s.id}" placeholder="Ex. : Coupe des pointes">
     <div class="row" style="gap:8px;flex-wrap:wrap;justify-content:flex-start;margin-top:10px;align-items:center">
-      <div class="fwrap" style="width:110px"><input type="number" min="0" step="any" inputmode="decimal" placeholder="Prix" value="${esc(o.price)}" data-on="price" data-s="${s.id}" aria-label="Prix" style="width:100%;padding-right:26px"><span class="sfx">€</span></div>
+      ${o.free ? '<span class="badge ok">Offert</span>' : `<div class="fwrap" style="width:110px"><input type="number" min="0" step="any" inputmode="decimal" placeholder="Prix" value="${esc(o.price)}" data-on="price" data-s="${s.id}" aria-label="Prix" style="width:100%;padding-right:26px"><span class="sfx">€</span></div>`}
       ${o.kind === 'per_unit' ? `<span style="font-size:14px">par</span><input type="text" maxlength="30" placeholder="lock, paquet…" value="${esc(o.unit)}" data-on="unit" data-s="${s.id}" aria-label="Unité" style="width:120px">` : ''}
       <div class="fwrap" style="width:130px"><input type="number" min="0" step="5" inputmode="numeric" placeholder="Durée +" value="${esc(o.dur)}" data-on="dur" data-s="${s.id}" aria-label="Durée en plus" style="width:100%;padding-right:38px"><span class="sfx">min</span></div></div>
     <p class="hint" style="margin-top:6px">Durée en plus : temps ajouté au rendez-vous${o.kind === 'per_unit' ? ', par unité' : ''}. Laissez vide si rien ne change.</p>
+    <p class="fl" style="margin:14px 0 6px">5. Précisions de la cliente</p>
+    <label class="opt"><input type="checkbox" ${o.askOn ? 'checked' : ''} data-act="on_chk" data-s="${s.id}" data-k="askOn"><span><b>La cliente doit préciser</b> ce qu’elle veut (couleur, type…)<br><small class="muted">Elle ne peut pas continuer sans répondre. Elle écrit librement : si son choix n’est pas dans vos exemples, elle l’écrit quand même.</small></span></label>
+    ${o.askOn ? `<label class="fl" for="on-a-${s.id}" style="margin-top:4px">Votre question</label><input id="on-a-${s.id}" type="text" maxlength="160" value="${esc(o.ask)}" data-on="ask" data-s="${s.id}" placeholder="Ex. : Quelle couleur de perles ? (doré, argenté, transparent, bois…)">` : ''}
+    <label class="opt"><input type="checkbox" ${o.own ? 'checked' : ''} data-act="on_chk" data-s="${s.id}" data-k="own"><span><b>La cliente peut apporter les siens</b><br><small class="muted">Elle choisit « Je les apporte » : aucun supplément n’est compté.</small></span></label>
     <label class="fl" for="on-g-${s.id}">Dans quel bloc l’afficher ?</label><select id="on-g-${s.id}" class="sel" style="width:100%;max-width:100%" data-on="group" data-s="${s.id}">${G.map(g => `<option value="${g.id}" ${o.group === g.id ? 'selected' : ''}>${esc(g.l)}</option>`).join('')}<option value="" ${!o.group ? 'selected' : ''}>Nouveau bloc…</option></select>
     ${!o.group ? `<input type="text" maxlength="80" value="${esc(o.glabel)}" data-on="glabel" data-s="${s.id}" aria-label="Titre du nouveau bloc" placeholder="Ex. : Suppléments" style="margin-top:8px">` : ''}
-    <p class="fl" style="margin:16px 0 6px">4. Ce que verra la cliente</p><div id="on-prev-${s.id}">${onPreview(o)}</div>
-    <button class="btn" style="margin-top:14px" data-act="on_add" data-s="${s.id}">Ajouter cette option</button></details>`;
+    <p class="fl" style="margin:16px 0 6px">6. Ce que verra la cliente <span class="muted">(exemple : elle a choisi ce supplément)</span></p><div id="on-prev-${s.id}">${onPreview(o)}</div>
+    <button class="btn" style="margin-top:14px" data-act="on_add" data-s="${s.id}">Ajouter ce supplément</button></details>`;
 }
 document.addEventListener('input', e => { const t = e.target; if (!t.dataset || !t.dataset.on) return; const o = onState(t.dataset.s); o[t.dataset.on] = t.value; LIVE.onOpen = t.dataset.s;
   if (t.dataset.on === 'group') { render(); return; } const pv = document.getElementById('on-prev-' + t.dataset.s); if (pv) pv.innerHTML = onPreview(o); }, true);
-document.addEventListener('toggle', e => { const d = e.target; if (d.dataset && d.dataset.mdDet) LIVE.mdOpen = d.open ? d.dataset.mdDet : (LIVE.mdOpen === d.dataset.mdDet ? null : LIVE.mdOpen); if (d.dataset && d.dataset.hairDet) LIVE.hairOpen = d.open ? d.dataset.hairDet : (LIVE.hairOpen === d.dataset.hairDet ? null : LIVE.hairOpen); if (d.dataset && d.dataset.onDet) LIVE.onOpen = d.open ? d.dataset.onDet : (LIVE.onOpen === d.dataset.onDet ? null : LIVE.onOpen); }, true);
+document.addEventListener('toggle', e => { const d = e.target; if (d.dataset && d.dataset.gridDet) LIVE.gridOpen = d.open ? d.dataset.gridDet : (LIVE.gridOpen === d.dataset.gridDet ? null : LIVE.gridOpen); if (d.dataset && d.dataset.mdDet) LIVE.mdOpen = d.open ? d.dataset.mdDet : (LIVE.mdOpen === d.dataset.mdDet ? null : LIVE.mdOpen); if (d.dataset && d.dataset.hairDet) LIVE.hairOpen = d.open ? d.dataset.hairDet : (LIVE.hairOpen === d.dataset.hairDet ? null : LIVE.hairOpen); if (d.dataset && d.dataset.onDet) LIVE.onOpen = d.open ? d.dataset.onDet : (LIVE.onOpen === d.dataset.onDet ? null : LIVE.onOpen); }, true);
 /* ---------- Notifications sur ce téléphone (Web Push) ---------- */
 const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 const isStandalone = () => { try { return matchMedia('(display-mode: standalone)').matches || navigator.standalone === true; } catch (e) { return false; } };
@@ -2132,6 +2192,11 @@ function bkCard(b) { const sn = b.snapshot || {}, st = BK_ST[b.status] || b.stat
       ${b.status === 'confirmed' ? `<details style="margin-top:10px" ${LIVE.exOpen === b.id ? 'open' : ''}><summary>Ajouter un supplément sur place</summary><p class="hint" style="margin-top:8px">Pour ce que vous facturez en plus le jour du rendez-vous (perles, démêlage, retouche…). Le montant s’ajoute au <b>reste à régler sur place</b> ; l’acompte ne change pas.</p>
         <label class="fl" for="la-xl-${b.id}" style="margin-top:0">Quoi</label><input id="la-xl-${b.id}" type="text" maxlength="80" placeholder="Ex. : perles, démêlage">
         <div class="row" style="gap:8px;justify-content:flex-start;align-items:flex-end;margin-top:8px"><div><label class="fl" for="la-xa-${b.id}" style="margin-top:0">Montant</label><div class="fwrap" style="width:120px"><input id="la-xa-${b.id}" type="number" min="0" step="any" inputmode="decimal" placeholder="Ex. : 12" style="width:100%;padding-right:26px"><span class="sfx">€</span></div></div><button class="btn small" data-act="la_extra" data-id="${b.id}">Ajouter au total</button></div></details>` : ''}
+      ${!sn.manual && sn.myNote ? `<p style="margin:10px 0 0;font-size:14px"><b>Ma note :</b> ${esc(sn.myNote)}</p>` : ''}
+      ${!sn.manual && b.status === 'confirmed' ? `<details style="margin-top:10px" ${LIVE.bnOpen === b.id ? 'open' : ''}><summary>Ma note et précisions à demander</summary>
+        <p class="hint" style="margin-top:8px">Notez ici ce qui est convenu avec la cliente (ex. : « perles dorées 8 mm, elle envoie la photo »). <b>Vous seule</b> voyez cette note.</p>
+        <textarea id="la-bn-${b.id}" maxlength="500" rows="2" aria-label="Ma note">${esc(sn.myNote || '')}</textarea>
+        <div class="row" style="gap:8px;flex-wrap:wrap;justify-content:flex-start;margin-top:10px"><button class="btn small" data-act="la_bnote" data-id="${b.id}">Enregistrer ma note</button>${b.contact_email ? `<a class="btn small ghost" style="text-decoration:none" href="mailto:${esc(b.contact_email)}?subject=${encodeURIComponent('Votre rendez-vous Blvn Braids : une précision')}&body=${encodeURIComponent('Bonjour ' + (b.client_name || '') + ',\n\nPour préparer votre rendez-vous du ' + (b.when || '') + ', pouvez-vous m’envoyer la photo exacte du modèle et des accessoires que vous souhaitez ?\n\nMerci,\nBlvn Braids')}">Lui demander une précision par e-mail</a>` : ''}</div></details>` : ''}
       ${sn.manual && b.status === 'confirmed' ? `<details style="margin-top:10px" ${LIVE.mdOpen === b.id ? 'open' : ''} data-md-det="${b.id}"><summary>Modifier les détails du rendez-vous</summary>
         <p class="hint" style="margin-top:8px">Complétez ou corrigez tant que le rendez-vous n’est pas terminé.</p>
         <div class="row" style="gap:10px;align-items:flex-end"><div style="flex:1;min-width:0"><label class="fl" for="la-usz-${b.id}" style="margin-top:0">Grosseur</label><select id="la-usz-${b.id}" class="sel" style="max-width:100%"><option value="">À préciser</option>${SIZES.map(([k, l]) => `<option value="${k}" ${sn.size === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div><div style="flex:1;min-width:0"><label class="fl" for="la-uln-${b.id}" style="margin-top:0">Longueur</label><select id="la-uln-${b.id}" class="sel" style="max-width:100%"><option value="">À préciser</option>${LENGTHS.filter(x => x[0] !== 'other').map(([k, l]) => `<option value="${k}" ${sn.length === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div></div>
@@ -2218,11 +2283,40 @@ function liveAdmin() {
     const lenOpts = cur => `<option value="">Longueur comprise…</option>${LENGTHS.filter(x => x[0] !== 'other').map(([k, l]) => `<option value="${k}" ${cur === k ? 'selected' : ''}>${l}</option>`).join('')}`;
     const svOf = v => SV.find(x => x.id === v.serviceId) || {};
     const famBlocks = s => { const vs = VS.filter(v => v.serviceId === s.id), fams = [...new Set(vs.map(v => v.group || ''))];
-      return fams.map(g => `<p class="serif" style="font-style:italic;font-size:21px;margin:${g === fams[0] ? '0' : '18px'} 0 8px;border-bottom:1.5px solid var(--ink);padding-bottom:4px">${g ? esc(g) : 'Sans famille'}</p>` + vs.filter(v => (v.group || '') === g).map(vrow).join('')).join(''); };
+      return fams.map(g => `<p class="serif" style="font-style:italic;font-size:21px;margin:${g === fams[0] ? '0' : '18px'} 0 8px;border-bottom:1.5px solid var(--ink);padding-bottom:4px">${g ? esc(g) : 'Sans famille'}</p>` + (vs.some(v => (v.group || '') === g && (v.askSize || v.askLen)) ? gridForm(s, g, vs.filter(v => (v.group || '') === g)) : '') + vs.filter(v => (v.group || '') === g).map(vrow).join('')).join(''); };
+    /* ----- Grille de prix et de temps : une par famille, avec exceptions par modèle ----- */
+    const GL = LENGTHS.filter(x => x[0] !== 'other'), gkey = (sid, g) => sid + '|' + (g || ''), gid = t => t.replace(/[^a-zA-Z0-9]/g, '_');
+    const famGrid = (sid, g) => { const o = { size: {}, length: {} }; (d.grids || []).filter(r => r.scope_id === gkey(sid, g)).forEach(r => { o[r.kind][r.k] = { p: r.price_cents, d: r.extra_min || 0 }; }); return o; };
+    const gridInputs = (pre, cur, ph) => [['length', 'Longueur', GL], ['size', 'Grosseur', SIZES]].map(([kd, t, L]) => `<p class="fl" style="margin:12px 0 2px"><b>${t}</b></p>
+        <div class="row" style="gap:8px;font-size:12px;justify-content:flex-start;align-items:flex-end"><span style="flex:1 1 30%"></span><span class="muted" style="flex:1 1 28%">J’ajoute au prix</span><span class="muted" style="flex:1 1 38%">J’ajoute au temps</span></div>
+        ${L.map(([k, l]) => { const e = (cur[kd] || {})[k], h = ((ph || {})[kd] || {})[k]; return `<div class="row" style="gap:8px;justify-content:flex-start;align-items:center;margin-top:6px"><label for="${pre}-${kd}-${k}-p" style="flex:1 1 30%;font-size:14px;min-width:0">${l}</label><span class="fwrap" style="flex:1 1 28%;min-width:0"><input id="${pre}-${kd}-${k}-p" type="number" min="0" step="any" inputmode="decimal" value="${e && e.p != null ? c2e(e.p) : ''}" placeholder="${h && h.p != null ? c2e(h.p) : ''}" aria-label="${t} ${l} : supplément de prix" style="width:100%;padding-left:12px;padding-right:24px"><span class="sfx">€</span></span><span class="fwrap" style="flex:1 1 38%;min-width:0"><input id="${pre}-${kd}-${k}-m" type="number" min="0" step="5" inputmode="numeric" value="${e ? (e.d || '') : ''}" placeholder="${h ? (h.d || 0) : ''}" aria-label="${t} ${l} : temps en plus" style="width:100%;padding-left:10px;padding-right:36px"><span class="sfx">min</span></span></div>`; }).join('')}`).join('');
+    const gridForm = (s, g, list) => { const id = 'la-g-' + gid(gkey(s.id, g)), cur = famGrid(s.id, g), n = Object.keys(cur.size).length + Object.keys(cur.length).length, others = [];
+      SV.forEach(x => [...new Set(VS.filter(v => v.serviceId === x.id).map(v => v.group || ''))].forEach(o => { if (!(x.id === s.id && o === g)) others.push([x.id, o, (x.name || '') + ' › ' + (o || 'Sans famille')]); }));
+      return `<div class="card" style="margin:0 0 12px;padding:14px 16px"><details ${LIVE.gridOpen === id ? 'open' : ''} data-grid-det="${id}"><summary><span><b>Grille de prix et de temps</b> de la famille « ${esc(g || 'Sans famille')} »${n ? '' : ' · <span style="color:#b3261e">à remplir</span>'}</span></summary>
+        <p class="hint" style="margin-top:8px">Remplissez-la <b>une seule fois</b> : elle s’applique aux ${list.length} modèle${list.length > 1 ? 's' : ''} de cette famille. Pour chaque choix, écrivez ce qu’il <b>ajoute</b> au prix et au temps du modèle. Laissez vide la longueur et la grosseur « comprises » dans vos prix (le mieux : la plus courte et la plus grosse, pour afficher un prix « dès »).</p>
+        <p class="hint"><b>Exemple</b> : modèle à 60 € pour 2 h 30, bob compris. Vous écrivez « Milieu du dos : 15 € et 45 min ». La cliente qui choisit milieu du dos paie 75 €, et le site lui réserve 3 h 15. <b>Prix vide</b> = « à confirmer » : elle envoie une demande.</p>
+        ${gridInputs(id, cur)}
+        <button class="btn small" style="margin-top:14px" data-act="la_gridsave" data-pre="${id}" data-s="${s.id}" data-g="${esc(g)}">Enregistrer la grille</button>
+        ${n && others.length ? `<div style="border-top:1px solid #e5e5e5;margin-top:14px;padding-top:10px"><label class="fl" for="${id}-to" style="margin-top:0">Copier cette grille vers une autre famille</label><div class="row" style="gap:8px;justify-content:flex-start"><select id="${id}-to" class="sel" style="flex:1;min-width:0;max-width:100%">${others.map(([sid, o, t]) => `<option value="${sid}|${esc(o)}">${esc(t)}</option>`).join('')}</select><button class="btn small ghost" data-act="la_gridcopy" data-pre="${id}" data-s="${s.id}" data-g="${esc(g)}">Copier</button></div><p class="hint">La grille de l’autre famille est remplacée par celle-ci.</p></div>` : ''}</details></div>`; };
+    /* Tableau de contrôle : le prix final et la durée de chaque combinaison, pour un modèle */
+    const ctrlTable = v => { if (v.price == null || !(v.askSize || v.askLen)) return ''; const G = v.grid || { size: {}, length: {} };
+      const rows = v.askLen ? GL : [['', '']], cols = v.askSize ? [...SIZES].reverse() : [['', '']];   // de la plus grosse (la moins chère) à la plus fine
+      const cell = (lk, sk) => { let p = v.price, m = v.duration || 0, ok = true; for (const [kd, k, ref] of [['length', lk, v.refLen], ['size', sk, v.refSize]]) { if (!k) continue; if (!ref) { ok = false; continue; } if (k === ref) continue; const e = (G[kd] || {})[k]; if (!e || e.p == null) ok = false; else { p += e.p; m += e.d || 0; } }
+        return ok ? `<b>${eur(c2e(p))}</b>${v.duration ? `<br><small class="muted">${dur(m)}</small>` : ''}` : '<small class="muted">à confirmer</small>'; };
+      return `<details style="margin-top:10px"><summary>Ce que la cliente paie (tableau de contrôle)</summary><p class="hint" style="margin-top:8px">Le prix final et la durée de chaque combinaison, calculés par le site. Un chiffre vous étonne ? Corrigez la grille de la famille${v.askLen && v.askSize ? '' : ' ou le prix du modèle'}.</p>
+        ${v.askSize ? '<p class="hint">Faites glisser le tableau vers la gauche pour voir toutes les grosseurs.</p>' : ''}<div style="overflow-x:auto;margin-top:6px;padding-bottom:6px"><table style="border-collapse:collapse;font-size:13px;min-width:${v.askSize ? 560 : 0}px;width:100%"><thead><tr><th style="text-align:left;padding:6px 8px 6px 0;font-weight:500">${v.askLen ? 'Longueur' : ''}</th>${cols.map(([k, l]) => `<th style="padding:6px;font-weight:500;text-align:center">${l || 'Prix'}${k && k === v.refSize ? '<br><small class="muted">comprise</small>' : ''}</th>`).join('')}</tr></thead>
+        <tbody>${rows.map(([lk, ll]) => `<tr style="border-top:1px solid #e5e5e5"><td style="padding:6px 8px 6px 0">${ll || 'Prix'}${lk && lk === v.refLen ? '<br><small class="muted">comprise</small>' : ''}</td>${cols.map(([sk]) => `<td style="padding:6px;text-align:center;line-height:1.2;white-space:nowrap">${cell(lk, sk)}</td>`).join('')}</tr>`).join('')}</tbody></table></div></details>`; };
+    /* Exception pour un seul modèle */
+    const ownGrid = v => { if (!(v.askSize || v.askLen)) return ''; const id = 'la-go-' + v.id, G = v.grid || { size: {}, length: {} }, own = { size: {}, length: {} }, fam = famGrid(v.serviceId, v.group || ''); let n = 0;
+      ['size', 'length'].forEach(kd => Object.entries(G[kd] || {}).forEach(([k, e]) => { if (e.own) { own[kd][k] = e; n++; } }));
+      return `<details style="margin-top:10px" ${LIVE.gridOpen === id ? 'open' : ''} data-grid-det="${id}"><summary>Prix différents pour ce modèle seulement${n ? ` (${n})` : ''}</summary>
+        <p class="hint" style="margin-top:8px">À remplir <b>seulement si</b> ce modèle ne suit pas la grille de sa famille. Les cases vides reprennent la grille de la famille (affichée en gris).</p>
+        ${gridInputs(id, own, fam)}
+        <div class="row" style="gap:8px;justify-content:flex-start;margin-top:14px"><button class="btn small" data-act="la_gridsave" data-pre="${id}" data-v="${v.id}">Enregistrer pour ce modèle</button>${n ? `<button class="btn small ghost" data-act="la_gridreset" data-v="${v.id}">Revenir à la grille de la famille</button>` : ''}</div></details>`; };
     const payInfo = v => { const s = svOf(v), no = '<span style="color:#b3261e">Demande d’abord</span>', ok = '<span style="color:#1f7a3a">Acompte payé directement</span>';
       if (v.price == null) return no + ' : pas de prix (« sur devis »).'; if (!v.duration) return no + ' : pas de durée.';
       const parts = [];
-      for (const [ask, ref, list, supp, nom] of [[v.askSize, v.refSize, SIZES, s.sizeSupp || {}, 'grosseur'], [v.askLen, v.refLen, LENGTHS.filter(x => x[0] !== 'other'), s.lengthSupp || {}, 'longueur']]) {
+      for (const [ask, ref, list, supp, nom] of [[v.askSize, v.refSize, SIZES, (v.grid || {}).size || {}, 'grosseur'], [v.askLen, v.refLen, LENGTHS.filter(x => x[0] !== 'other'), (v.grid || {}).length || {}, 'longueur']]) {
         if (!ask) continue; if (!ref) return no + ` : indiquez la ${nom} comprise dans le prix.`;
         const miss = list.filter(([k]) => k !== ref && supp[k] == null).map(x => x[1]);
         if (miss.length) parts.push(`${nom} ${miss.join(', ')}`); }
@@ -2262,16 +2356,24 @@ function liveAdmin() {
         <label class="fl" for="la-vs-${v.id}" style="margin-top:0">Grosseur comprise dans le prix</label><select id="la-vs-${v.id}" class="sel">${sizeOpts(v.refSize)}</select>
         <label class="opt" style="padding:10px 0 4px"><input type="checkbox" id="la-val-${v.id}" ${v.askLen ? 'checked' : ''}><span>La cliente choisit la <b>longueur</b></span></label>
         <label class="fl" for="la-vl-${v.id}" style="margin-top:0">Longueur comprise dans le prix</label><select id="la-vl-${v.id}" class="sel">${lenOpts(v.refLen)}</select>
+        ${v.askSize || v.askLen ? '<p class="hint">Le prix et la durée ci-dessus sont ceux de la grosseur et de la longueur « comprises ». Les autres choix ajoutent le prix et le temps de la <b>grille de la famille</b>, en haut de la famille.</p>' : ''}
+        ${ctrlTable(v)}${ownGrid(v)}
         <div style="margin-top:12px;display:flex;gap:12px;align-items:center;flex-wrap:wrap">${v.photo ? `<img src="${v.photo}" alt="" style="width:64px;height:64px;object-fit:cover;border-radius:12px;border:1.5px solid var(--ink)">` : '<span class="muted" style="font-size:13px">Pas de photo d’exemple</span>'}
           <input id="la-vf-${v.id}" type="file" accept="image/*" style="max-width:190px;font-size:13px"><button class="btn small ghost" data-act="la_vphoto" data-id="${v.id}">${v.photo ? 'Changer la photo' : 'Ajouter la photo'}</button>${v.photo ? `<button class="btn small ghost" data-act="la_vphoto_rm" data-id="${v.id}">Retirer</button>` : ''}</div>
         ${hairForm(v)}
         <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:12px;justify-content:flex-start"><button class="btn small" data-act="la_variant" data-id="${v.id}">Enregistrer</button>
         <button class="btn small ghost" data-act="la_vvis" data-id="${v.id}" data-v="${v.hidden ? 1 : 0}">${v.hidden ? 'Afficher' : 'Masquer'}</button>
         <button class="btn small ghost" data-act="la_vdel" data-id="${v.id}">${S.delArm === 'lv:' + v.id ? 'Confirmer la suppression' : 'Supprimer'}</button></div></div>`;
+    const hmForm = s => { const has = !!((s.hair && (s.hair.types || []).length) || VS.some(v => v.serviceId === s.id && (v.hair || []).length)), cur = s.hairMode || (has ? 'no' : 'na');
+      const c = (k, t, d) => `<button class="chip" style="border-radius:18px;text-align:left" aria-pressed="${cur === k}" data-act="la_hmode" data-s="${s.id}" data-k="${k}">${t}<br><small>${d}</small></button>`;
+      return `<details style="margin-top:6px" ${LIVE.hmOpen === s.id ? 'open' : ''}><summary>Mèches : ${cur === 'incl' ? 'incluses dans le prix' : cur === 'no' ? 'non incluses' : 'pas de mèches pour cette prestation'}</summary>
+        <p class="hint" style="margin-top:8px">Dites à la cliente si les mèches sont comprises dans le prix de « ${esc(s.name)} ». Elle le voit pendant la réservation et dans son e-mail.</p>
+        <div class="chips">${c('no', 'Non incluses', 'Le plus courant. Elle les apporte, ou vous les fournissez en supplément.')}${c('incl', 'Incluses dans le prix', 'Vous les fournissez. Elle indique seulement la couleur.')}${c('na', 'Pas de mèches', 'Ongles, barber, soins… Rien n’est affiché.')}</div>
+        <p class="hint">Exemple : boho braids vendues mèches comprises → « Incluses dans le prix ». Knotless où elle vient avec ses paquets → « Non incluses ».</p></details>`; };
     const optForm = s => { const G = (s.groups || []).filter(g => (g.items || []).length || g.kind === 'number'); if (!G.length) return onForm(s);
       const n = G.reduce((t, g) => t + (g.items || []).length + (g.kind === 'number' ? 1 : 0), 0);
       return `<details style="margin-top:6px"><summary>Options et suppléments (${n}) : ce que la cliente coche ou indique</summary>
-        <p class="hint" style="margin-top:8px">Montant ajouté au prix quand la cliente choisit l’option. <b>Vide</b> = « à confirmer » : la cliente envoie une demande au lieu de payer. La durée en plus (en minutes) est ajoutée au rendez-vous.</p>
+        <p class="hint" style="margin-top:8px">Montant ajouté au prix quand la cliente choisit l’option. <b>0</b> = « Offert ». <b>Vide</b> = « à confirmer » : la cliente envoie une demande au lieu de payer. La durée en plus (en minutes) est ajoutée au rendez-vous.</p>
         ${G.map(g => `<p class="serif" style="font-style:italic;font-size:19px;margin:14px 0 6px;border-bottom:1.5px solid var(--ink);padding-bottom:3px">${esc(g.l)}</p>
           ${g.kind === 'number' ? `<div class="row" style="gap:8px;justify-content:flex-start;align-items:center;margin-bottom:8px"><span style="font-size:14px;flex:1">Prix ${g.unit ? 'par ' + esc(g.unit) : 'par unité'}</span><div class="fwrap" style="width:110px"><input id="la-gp-${g.id}" type="number" min="0" step="any" inputmode="decimal" value="${g.price == null ? '' : c2e(g.price)}" style="width:100%;padding-right:26px"><span class="sfx">€</span></div></div>` : ''}
           ${(g.items || []).map(o => `<div style="padding:8px 0;border-bottom:1px solid #e5e5e5">
@@ -2279,10 +2381,13 @@ function liveAdmin() {
             <div class="row" style="gap:8px;flex-wrap:wrap;justify-content:flex-start;margin-top:8px;align-items:center">
               <div class="fwrap" style="width:110px"><input id="la-op-${o.id}" type="number" min="0" step="any" inputmode="decimal" placeholder="Prix" value="${o.p == null ? '' : c2e(o.p)}" style="width:100%;padding-right:26px"><span class="sfx">€</span></div>${o.unit ? `<span class="muted" style="font-size:13px">par ${esc(o.unit)}</span>` : ''}
               <div class="fwrap" style="width:116px"><input id="la-od-${o.id}" type="number" min="0" step="5" inputmode="numeric" placeholder="Durée +" value="${o.d || ''}" style="width:100%;padding-right:38px"><span class="sfx">min</span></div>
-              <label style="display:flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" id="la-ov-${o.id}" ${o.hidden ? '' : 'checked'}>Visible</label><button class="btn small ghost" style="font-size:12px;padding:6px 12px" data-act="la_odel" data-id="${o.id}" data-g="${g.id}">${S.delArm === 'lo:' + o.id ? 'Confirmer' : 'Supprimer'}</button></div></div>`).join('')}`).join('')}
+              <label style="display:flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" id="la-ov-${o.id}" ${o.hidden ? '' : 'checked'}>Visible</label><button class="btn small ghost" style="font-size:12px;padding:6px 12px" data-act="la_odel" data-id="${o.id}" data-g="${g.id}">${S.delArm === 'lo:' + o.id ? 'Confirmer' : 'Supprimer'}</button></div>
+            ${o.p === 0 ? '<p class="hint" style="margin:6px 0 0">0 € : la cliente voit « <b>Offert</b> ».</p>' : ''}
+            <label class="fl" for="la-oa-${o.id}" style="font-size:13px">Question posée à la cliente <span class="muted">(vide = aucune)</span></label><input id="la-oa-${o.id}" type="text" maxlength="160" value="${esc(o.ask || '')}" placeholder="Ex. : Quelle couleur de perles ?" style="width:100%">
+            <label style="display:flex;gap:6px;align-items:center;font-size:13px;margin-top:8px"><input type="checkbox" id="la-ow-${o.id}" ${o.own ? 'checked' : ''}>La cliente peut apporter les siens (sans supplément)</label></div>`).join('')}`).join('')}
         <button class="btn small" style="margin-top:12px" data-act="la_opts" data-s="${s.id}">Enregistrer les options</button></details>${onForm(s)}`; };
-    const suppForm = s => `<details style="margin-top:6px"><summary>Suppléments de prix (grosseur et longueur)</summary>
-        <p class="hint" style="margin-top:8px">Montant <b>ajouté</b> au prix du modèle quand la cliente choisit autre chose que ce qui est compris. <b>0</b> = même prix. <b>Vide</b> = « à confirmer » : la cliente envoie une demande au lieu de payer.</p>
+    const suppForm = s => `<details style="margin-top:6px"><summary>Anciens suppléments de toute la prestation (sans le temps)</summary>
+        <p class="hint" style="margin-top:8px"><b>Préférez la « Grille de prix et de temps » de chaque famille</b>, plus haut : elle gère aussi la durée et passe avant ces montants. Ceux-ci ne servent que pour les familles dont la grille est vide.</p><p class="hint">Montant <b>ajouté</b> au prix du modèle quand la cliente choisit autre chose que ce qui est compris. <b>0</b> = même prix. <b>Vide</b> = « à confirmer » : la cliente envoie une demande au lieu de payer.</p>
         <p class="fl" style="margin-bottom:4px">Grosseur</p><div class="row" style="gap:8px;flex-wrap:wrap;justify-content:flex-start">${SIZES.map(([k, l]) => `<label style="display:flex;flex-direction:column;font-size:12px;width:104px">${l}<span class="fwrap"><input id="la-ss-${s.id}-${k}" type="number" min="0" step="any" inputmode="decimal" value="${(s.sizeSupp || {})[k] == null ? '' : c2e(s.sizeSupp[k])}" style="width:100%;padding-right:26px"><span class="sfx">€</span></span></label>`).join('')}</div>
         <p class="fl" style="margin:10px 0 4px">Longueur</p><div class="row" style="gap:8px;flex-wrap:wrap;justify-content:flex-start">${LENGTHS.filter(x => x[0] !== 'other').map(([k, l]) => `<label style="display:flex;flex-direction:column;font-size:12px;width:104px">${l}<span class="fwrap"><input id="la-ls-${s.id}-${k}" type="number" min="0" step="any" inputmode="decimal" value="${(s.lengthSupp || {})[k] == null ? '' : c2e(s.lengthSupp[k])}" style="width:100%;padding-right:26px"><span class="sfx">€</span></span></label>`).join('')}</div>
         <button class="btn small" style="margin-top:12px" data-act="la_supp" data-s="${s.id}">Enregistrer les suppléments</button></details>`;
@@ -2301,7 +2406,7 @@ function liveAdmin() {
         <label class="fl" for="la-sc">Catégorie</label><select id="la-sc" class="sel" style="max-width:100%;width:100%">${CT.map(c => `<option value="${esc(c.id)}">${esc(c.label)}${c.active ? '' : ' (masquée)'}</option>`).join('')}</select>
         <button class="btn" style="margin-top:12px" data-act="la_sadd">Créer la prestation</button></div>` +
       SV.map(s => `<div class="row" style="margin-top:22px"><h3 style="margin:0;flex:1">${esc(s.name)}</h3>${s.visible ? '<span class="badge ok">Visible</span>' : '<span class="badge">Masquée</span>'}<button class="btn small ghost" data-act="la_svis" data-id="${s.id}" data-v="${s.visible ? 0 : 1}">${s.visible ? 'Masquer' : 'Afficher'}</button></div>
-        <div class="card">${famBlocks(s) || '<p class="muted">Aucun modèle pour l’instant.</p>'}${addForm(s)}${suppForm(s)}${optForm(s)}</div>`).join('') + `<datalist id="la-fams">${[...new Set(VS.map(v => v.group).filter(Boolean))].map(g => `<option value="${esc(g)}">`).join('')}</datalist>`; }
+        <div class="card">${famBlocks(s) || '<p class="muted">Aucun modèle pour l’instant.</p>'}${addForm(s)}${hmForm(s)}${suppForm(s)}${optForm(s)}</div>`).join('') + `<datalist id="la-fams">${[...new Set(VS.map(v => v.group).filter(Boolean))].map(g => `<option value="${esc(g)}">`).join('')}</datalist>`; }
 
   if (LIVE.tab === 'hours') body = `<p class="muted">Vos jours et heures d’ouverture. Laissez un jour vide pour le fermer. Les créneaux proposés aux clientes en découlent (par pas de 30 min, 30 min de battement entre deux rendez-vous).</p><div class="card"><h4>Délai minimum pour réserver en ligne</h4><p class="muted">Combien de temps à l’avance une cliente doit-elle réserver ? ${noticeText(d.notice == null ? 24 : d.notice)}</p><div class="row" style="gap:8px;justify-content:flex-start"><select id="la-notice" class="sel">${[[0, 'Aucun délai'], [1, '1 heure'], [2, '2 heures'], [3, '3 heures'], [6, '6 heures'], [12, '12 heures'], [24, '24 heures'], [48, '48 heures']].map(([h, l]) => `<option value="${h}" ${(d.notice == null ? 24 : d.notice) === h ? 'selected' : ''}>${l}</option>`).join('')}</select><button class="btn small" data-act="la_notice">Enregistrer</button></div><p class="hint" style="margin-top:8px">Réglage enregistré : <b>${(d.notice == null ? 24 : d.notice) === 0 ? 'aucun délai' : (d.notice == null ? 24 : d.notice) + ' h'}</b>. Augmentez-le pour avoir plus de temps pour vous organiser, réduisez-le pour accepter la dernière minute. L’annulation avec remboursement reste possible jusqu’à 24 h avant le rendez-vous.</p></div><div class="card">${[1, 2, 3, 4, 5, 6, 7].map(w => { const h = d.hours.find(x => x.weekday === w) || {}; return `<div class="edit"><label style="width:92px">${WD[w]}</label><input id="la-hs-${w}" type="time" value="${(h.starts_at || '').slice(0, 5)}" style="width:110px"><span class="muted">→</span><input id="la-he-${w}" type="time" value="${(h.ends_at || '').slice(0, 5)}" style="width:110px"></div>`; }).join('')}<button class="btn" style="margin-top:12px" data-act="la_hours">Enregistrer les horaires</button></div>
     <div class="card"><h4>Bloquer une journée</h4><p class="muted">Congé, formation… aucune réservation ne sera possible ce jour-là.</p><input id="la-off" type="date"><button class="btn ghost" style="margin-top:10px" data-act="la_timeoff">Bloquer ce jour</button></div>`;
@@ -2358,15 +2463,23 @@ Object.assign(ACT, {
       await liveAdminLoad(); loadCatalog(); })();
     return 'stop'; },
   on_kind(el) { const o = onState(el.dataset.s); o.kind = el.dataset.k; LIVE.onOpen = el.dataset.s; return 'keep'; },
-  on_ex(el) { const o = onState(el.dataset.s), e = OPT_EX[+el.dataset.i]; Object.assign(o, { kind: e[0], label: e[1], price: String(e[2]), dur: e[3] ? String(e[3]) : '', unit: e[4] }); LIVE.onOpen = el.dataset.s; return 'keep'; },
-  on_add(el) { const o = onState(el.dataset.s); if (!(o.label || '').trim()) { flash('Donnez un nom à l’option'); return 'stop'; }
-    liveAdminPost({ action: 'option_add', serviceId: o.sid, kind: o.kind, label: o.label, price: o.price, duration: o.dur, unit: o.unit, groupId: o.group || '__new', groupLabel: o.glabel }, 'Option ajoutée : elle est visible côté cliente').then(() => { delete (LIVE.ons || {})[o.sid]; LIVE.onOpen = null; render(); }); return 'stop'; },
+  on_ex(el) { const o = onState(el.dataset.s), e = OPT_EX[+el.dataset.i]; Object.assign(o, { kind: e[0], label: e[1], price: e[2] ? String(e[2]) : '', free: !e[2], dur: e[3] ? String(e[3]) : '', unit: e[4], askOn: !!e[5], ask: e[5] || '', own: !!e[6] }); LIVE.onOpen = el.dataset.s; return 'keep'; },
+  on_cat(el) { onState(el.dataset.s).cat = el.dataset.c; LIVE.onOpen = el.dataset.s; return 'keep'; },
+  on_tog(el) { const o = onState(el.dataset.s); o[el.dataset.k] = el.dataset.v === '1'; LIVE.onOpen = el.dataset.s; return 'keep'; },
+  on_chk(el) { const o = onState(el.dataset.s); o[el.dataset.k] = !!el.checked; LIVE.onOpen = el.dataset.s; return 'keep'; },
+  on_add(el) { const o = onState(el.dataset.s); if (!(o.label || '').trim()) { flash('Donnez un nom au supplément'); return 'stop'; }
+    liveAdminPost({ action: 'option_add', serviceId: o.sid, kind: o.kind, label: o.label, ask: o.askOn ? ((o.ask || '').trim() || 'Précisez votre choix (couleur, type…)') : '', own: !!o.own, price: o.free ? 0 : o.price, duration: o.dur, unit: o.unit, groupId: o.group || '__new', groupLabel: o.glabel }, 'Option ajoutée : elle est visible côté cliente').then(() => { delete (LIVE.ons || {})[o.sid]; LIVE.onOpen = null; render(); }); return 'stop'; },
   la_odel(el) { const k = 'lo:' + el.dataset.id; if (S.delArm !== k) { S.delArm = k; return 'keep'; } S.delArm = ''; liveAdminPost({ action: 'option_delete', id: el.dataset.id, groupId: el.dataset.g }, 'Option supprimée'); return 'stop'; },
   la_opts(el) { const s = ((LIVE.data || {}).services || []).find(x => x.id === el.dataset.s); if (!s) return 'stop';
     const options = [], groups = [];
     (s.groups || []).forEach(g => { if (g.kind === 'number') groups.push({ id: g.id, price: val('la-gp-' + g.id) });
-      (g.items || []).forEach(o => options.push({ id: o.id, label: val('la-ol-' + o.id), price: val('la-op-' + o.id), duration: val('la-od-' + o.id), visible: !!(document.getElementById('la-ov-' + o.id) || {}).checked })); });
+      (g.items || []).forEach(o => options.push({ id: o.id, label: val('la-ol-' + o.id), price: val('la-op-' + o.id), duration: val('la-od-' + o.id), visible: !!(document.getElementById('la-ov-' + o.id) || {}).checked, ask: val('la-oa-' + o.id).trim(), own: !!(document.getElementById('la-ow-' + o.id) || {}).checked })); });
     liveAdminPost({ action: 'options_save', options, groups }, 'Options enregistrées'); return 'stop'; },
+  la_gridsave(el) { const pre = el.dataset.pre, rows = []; LIVE.gridOpen = pre;
+    [['length', LENGTHS.filter(x => x[0] !== 'other')], ['size', SIZES]].forEach(([kd, L]) => L.forEach(([k]) => { const p = val(pre + '-' + kd + '-' + k + '-p'), m = val(pre + '-' + kd + '-' + k + '-m'); if (p !== '' || m !== '') rows.push({ kind: kd, k, price: p === '' ? '0' : p, min: m }); }));
+    liveAdminPost(el.dataset.v ? { action: 'grid_save', scope: 'variant', variantId: el.dataset.v, rows } : { action: 'grid_save', scope: 'group', serviceId: el.dataset.s, group: el.dataset.g || '', rows }, el.dataset.v ? 'Prix de ce modèle enregistrés' : 'Grille enregistrée pour toute la famille'); return 'stop'; },
+  la_gridreset(el) { LIVE.gridOpen = null; liveAdminPost({ action: 'grid_save', scope: 'variant', variantId: el.dataset.v, rows: [] }, 'Ce modèle suit de nouveau la grille de sa famille'); return 'stop'; },
+  la_gridcopy(el) { const to = val(el.dataset.pre + '-to'), i = to.indexOf('|'); if (i < 0) return 'stop'; LIVE.gridOpen = el.dataset.pre; liveAdminPost({ action: 'grid_copy', serviceId: el.dataset.s, group: el.dataset.g || '', toServiceId: to.slice(0, i), toGroup: to.slice(i + 1) }, 'Grille copiée'); return 'stop'; },
   la_supp(el) { const s = el.dataset.s, size = {}, length = {}; SIZES.forEach(([k]) => size[k] = val('la-ss-' + s + '-' + k)); LENGTHS.filter(x => x[0] !== 'other').forEach(([k]) => length[k] = val('la-ls-' + s + '-' + k));
     liveAdminPost({ action: 'supplements', serviceId: s, size, length }, 'Suppléments enregistrés'); return 'stop'; },
   berr_ok() { S.berr = ''; return 'keep'; },
@@ -2428,6 +2541,8 @@ Object.assign(ACT, {
   la_dispomore() { LIVE.dispoMore = !LIVE.dispoMore; return 'keep'; },
   la_dispocopy() { const t = dispoText(LIVE.data || {}); LIVE.dispoCopy = true; (async () => { let ok = false; try { await navigator.clipboard.writeText(t); ok = true; } catch (e) {} S.toast = ok ? 'Message copié : collez-le dans votre conversation' : 'Sélectionnez le texte ci-dessous pour le copier'; render(); })(); return 'stop'; },
   la_dispoimg() { const D = LIVE.dispo; if (!D || !D.days) return 'stop'; (async () => { shareCanvas(await drawSlots(D, dispoName(LIVE.data || {})), 'creneaux-' + D.today + '.png'); })(); return 'stop'; },
+  la_hmode(el) { LIVE.hmOpen = el.dataset.s; liveAdminPost({ action: 'hair_mode', serviceId: el.dataset.s, mode: el.dataset.k }, 'Enregistré'); return 'stop'; },
+  la_bnote(el) { const id = el.dataset.id; LIVE.bnOpen = null; liveAdminPost({ action: 'booking_note', id, note: val('la-bn-' + id).trim() }, 'Note enregistrée'); return 'stop'; },
   la_manupd(el) { const id = el.dataset.id; LIVE.mdOpen = null; liveAdminPost({ action: 'manual_update', id, size: val('la-usz-' + id), length: val('la-uln-' + id), hair: val('la-uh-' + id), price: val('la-up-' + id), note: val('la-un-' + id).trim() }, 'Détails du rendez-vous enregistrés'); return 'stop'; },
   la_bilanym(el) { if (el.dataset.ym) LIVE.bilanYm = el.dataset.ym; return 'keep'; },
   la_bilanclose() { LIVE.tab = 'plan'; LIVE.planSeg = 'todo'; return 'keep'; },
@@ -2469,8 +2584,11 @@ document.addEventListener('input',e=>{
   if(a==='lenother'){S.b.lengthOther=t.value;const pos=t.selectionStart;render();refocus('lo',pos)}
   if(a==='bundles'){S.b.bundles=t.value;updateNext()}
   if(a==='hcolor'){S.b.hairColor=t.value;updateNext();return}
+  if(a==='gdet'){(S.b.det=S.b.det||{})[t.dataset.id]=t.value;updateNext();return}
   if(a==='la_disposel'){LIVE.dispoSel=t.value;LIVE.dispoCopy=false;render();return}
-  if(a==='gqty'){const m=S.b.sel[t.dataset.g]||(S.b.sel[t.dataset.g]={});m[t.dataset.id]=Math.max(0,Math.round(+t.value||0));updateNext()}
+  if(a==='gqty'){const m=S.b.sel[t.dataset.g]||(S.b.sel[t.dataset.g]={}),was=+m[t.dataset.id]>0;m[t.dataset.id]=Math.max(0,Math.round(+t.value||0));
+    if(was!==(m[t.dataset.id]>0)){render();const e=document.getElementById('gq-'+t.dataset.id);if(e)e.focus();}   // la case « précisez » apparaît dès qu’une quantité est saisie
+    updateNext()}
 });
 document.addEventListener('change',async e=>{
   const t=e.target;
