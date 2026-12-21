@@ -2532,7 +2532,7 @@ Object.assign(ACT, {
   push_hide() { try { localStorage.setItem('blvn-push-hide', '1'); } catch (e) {} flash('Message masqué sur cet appareil'); return 'keep'; },
   push_off() { pushOff(); return 'stop'; },
   push_test() { fetch(API('admin'), { method: 'POST', headers: hdrs(), body: JSON.stringify({ action: 'push_test' }) }).then(() => flash('Notification de test envoyée')).catch(() => flash('Envoi impossible')); return 'stop'; },
-  la_sadd() { const name = val('la-sn').trim(); if (!name) { flash('Donnez un nom à la prestation'); return 'stop'; } liveAdminPost({ action: 'service_add', name, category: val('la-sc') }, 'Prestation créée : ajoutez-y vos modèles'); return 'stop'; },
+  la_sadd() { const name = val('la-sn').trim(); if (!name) { flash('Donnez un nom à la prestation'); return 'stop'; } liveAdminPost({ action: 'service_add', name, category: val('la-sc') }, 'Prestation créée. Ajoutez-y un modèle avec son prix : elle s’affichera alors aux clientes.'); return 'stop'; },
   la_svis(el) { liveAdminPost({ action: 'service_visible', id: el.dataset.id, visible: el.dataset.v === '1' }, el.dataset.v === '1' ? 'Prestation affichée' : 'Prestation masquée'); return 'stop'; },
   la_hours() { const hours = []; for (let w = 1; w <= 7; w++) { const s = val('la-hs-' + w), e = val('la-he-' + w); if (s && e) hours.push({ weekday: w, starts: s, ends: e }); } liveAdminPost({ action: 'hours', hours }, 'Horaires enregistrés'); return 'stop'; },
   la_gadd(el) { const fs = [...((document.getElementById('la-gf') || {}).files || [])], title = val('la-gt').trim(), category = val('la-gc'), description = val('la-gd').trim();

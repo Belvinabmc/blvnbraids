@@ -88,6 +88,7 @@ exports.handler = async ev => {
       const d = b.duration === '' || b.duration == null ? null : Math.round(+b.duration); const p = b.price === '' || b.price == null ? null : Math.round(+b.price * 100);
       if ((d != null && !(d > 0)) || (p != null && !(p >= 0))) return L.bad('Valeurs invalides');
       await L.q('UPDATE service_variants SET base_duration_min=COALESCE($2, base_duration_min), base_price_cents=COALESCE($3, base_price_cents) WHERE id=$1', [b.id, d, p]);
+      await L.q('UPDATE services s SET is_visible=true, is_bookable=true WHERE s.id=(SELECT service_id FROM service_variants WHERE id=$1) AND NOT s.is_visible AND NOT s.is_bookable AND EXISTS (SELECT 1 FROM service_variants v WHERE v.service_id=s.id AND v.base_price_cents IS NOT NULL AND NOT v.is_from_price)', [b.id]);   // une prestation jamais publiée s’affiche dès qu’un de ses modèles a un prix
       const S_OK = ['micro', 'extra_small', 'small', 'medium', 'large', 'extra_large'], L_OK = ['bob', 'shoulder', 'upper_back', 'mid_back', 'lower_back', 'waist', 'hips', 'below_hips'];
       if ('askSize' in b || 'askLen' in b) {   // nouvelle fiche : ce que la cliente choisit, et ce qui est compris dans le prix
         const as = !!b.askSize, al = !!b.askLen;
@@ -299,10 +300,11 @@ exports.handler = async ev => {
       const p = b.price === '' || b.price == null ? null : Math.round(+b.price * 100), d = b.duration === '' || b.duration == null ? null : Math.round(+b.duration);
       if ((p != null && !(p >= 0)) || (d != null && !(d > 0))) return L.bad('Prix ou durée invalide');
       const ord = (await L.q('SELECT COALESCE(MAX(sort_order),0)+1 AS n FROM service_variants WHERE service_id=$1', [svc.id])).rows[0].n;
-      await L.q(`INSERT INTO service_variants (service_id, slug, grp, label, base_price_cents, base_duration_min, asks_size, asks_length, reference_size, reference_length, is_visible, sort_order)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,true,$11)`,
+      const insV = await L.q(`INSERT INTO service_variants (service_id, slug, grp, label, base_price_cents, base_duration_min, asks_size, asks_length, reference_size, reference_length, is_visible, sort_order)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,true,$11) RETURNING id`,
         [svc.id, slugify(label) + '-' + L.crypto.randomBytes(3).toString('hex'), String(b.group || '').trim().slice(0, 60), label, p, d, !!b.askSize, !!b.askLen,
          b.askSize && SIZE_OK.includes(b.refSize) ? b.refSize : null, b.askLen && LEN_OK.includes(b.refLen) ? b.refLen : null, ord]);
+      if (p != null && insV.rows && insV.rows[0]) await L.q('UPDATE services s SET is_visible=true, is_bookable=true WHERE s.id=(SELECT service_id FROM service_variants WHERE id=$1) AND NOT s.is_visible AND NOT s.is_bookable AND EXISTS (SELECT 1 FROM service_variants v WHERE v.service_id=s.id AND v.base_price_cents IS NOT NULL AND NOT v.is_from_price)', [insV.rows[0].id]);   // une prestation jamais publiée s’affiche dès qu’un de ses modèles a un prix
       return L.json(200, { ok: true });
     }
     if (b.action === 'variant_meta') {   // nom, famille et prestation d’un modèle
@@ -336,7 +338,7 @@ exports.handler = async ev => {
       const name = String(b.name || '').trim().slice(0, 60); if (!name) return L.bad('Donnez un nom à la prestation');
       const cat = (await L.q('SELECT id FROM service_categories WHERE slug=$1', [b.category])).rows[0]; if (!cat) return L.bad('Catégorie introuvable');
       const ord = (await L.q('SELECT COALESCE(MAX(sort_order),0)+1 AS n FROM services')).rows[0].n;
-      await L.q("INSERT INTO services (category_id, slug, name, is_visible, is_bookable, home_allowed, menu_template, sort_order) VALUES ($1,$2,$3,true,true,true,'coiffure',$4)",
+      await L.q("INSERT INTO services (category_id, slug, name, is_visible, is_bookable, home_allowed, menu_template, sort_order) VALUES ($1,$2,$3,false,false,true,'coiffure',$4)",
         [cat.id, slugify(name) + '-' + L.crypto.randomBytes(3).toString('hex'), name, ord]);
       return L.json(200, { ok: true });
     }
@@ -389,7 +391,16 @@ exports.handler = async ev => {
       }
       return L.json(200, { ok: true });
     }
-    if (b.action === 'service_visible') { await L.q('UPDATE services SET is_visible=$2 WHERE id=$1', [b.id, !!b.visible]); return L.json(200, { ok: true }); }
+    if (b.action === 'service_visible') {
+      if (b.visible) {   // la base refuse d’afficher une prestation sans aucun modèle avec un prix : on le dit clairement
+        const ok = (await L.q('SELECT 1 FROM service_variants WHERE service_id=$1 AND base_price_cents IS NOT NULL AND NOT is_from_price LIMIT 1', [b.id])).rows[0];
+        if (!ok) return L.bad('Ajoutez d’abord à cette prestation un modèle avec un prix : elle pourra ensuite être affichée.');
+        await L.q('UPDATE services SET is_visible=true, is_bookable=true WHERE id=$1', [b.id]);
+      } else await L.q('UPDATE services SET is_visible=false WHERE id=$1', [b.id]);
+      return L.json(200, { ok: true });
+    }
     return L.bad('Action inconnue');
-  } catch (e) { console.error(e); return L.bad('Erreur administration', 500); }
+  } catch (e) { console.error(e);
+    if (/sans tarif exact/.test(String(e && e.message))) return L.bad('Ajoutez d’abord à cette prestation un modèle avec un prix : elle pourra ensuite être affichée.');
+    return L.bad('Erreur administration', 500); }
 };
